@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const BUN_VERSION = "1.4.5";
@@ -41,6 +43,28 @@ const drawioCommit = "c72c9a98b7a6ce392556ed04c05e0ff19f43f5c3"; // draw.io v32.
 await download("drawio-elk.js",
   `https://raw.githubusercontent.com/jgraph/drawio/${drawioCommit}/src/main/webapp/js/elk/drawio-elk.min.js`,
   "25847b1ded5d2fed2e175ec0d781d6e36b6d2971d29d3959c6aac70ddfedd394");
+
+const viewerSource = "drawio-viewer-" + drawioCommit + ".source.tar.gz";
+await download(viewerSource,
+  `https://codeload.github.com/jgraph/drawio/tar.gz/${drawioCommit}`,
+  "e9d3cbb87f5b32a852bf9e102da6e348b7bef8c3faf60a52b7f8b808aa228c0b");
+const webapp = await mkdtemp(join(tmpdir(), "drawio-mcp-assets-"));
+try
+{
+  const entries = ["js/viewer-static.min.js", "styles", "shapes", "stencils", "img", "mxgraph/images", "math4/es5"];
+  const archiveRoot = `drawio-${drawioCommit}/src/main/webapp/`;
+  const unpack = Bun.spawnSync(["tar", "-xzf", fileURLToPath(new URL(viewerSource, assets)),
+    "--strip-components", "4", "-C", webapp, ...entries.map(function(entry) { return archiveRoot + entry; })],
+    { stderr: "inherit" });
+  if (!unpack.success) throw new Error("Could not extract draw.io viewer resources");
+  const pack = Bun.spawnSync(["tar", "-czf", fileURLToPath(new URL("drawio-viewer.tar.gz", assets)),
+    "-C", webapp, ...entries], { stderr: "inherit" });
+  if (!pack.success) throw new Error("Could not package draw.io viewer resources");
+}
+finally
+{
+  await rm(webapp, { recursive: true, force: true });
+}
 
 const shared = Bun.spawnSync(["npm", "run", "copy-shared"], { cwd: root, stdout: "inherit", stderr: "inherit" });
 if (!shared.success) throw new Error("Could not prepare shared tool server sources");

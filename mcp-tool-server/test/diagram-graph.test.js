@@ -98,11 +98,13 @@ test("transformed and disconnected elements retain model metadata", function()
     .replace('id="note" vertex="1" parent="hidden"', 'id="note" vertex="1" parent="missing"');
   const [main] = describeGraph(changed).pages;
   assert.equal(main.nodes[0].rotation, 90);
-  assert.equal(main.nodes[2].boundsBasis, "untransformed");
-  assert.equal(main.edges[0].path.basis, "unresolved");
+  assert.deepEqual(main.nodes[0].bounds, { x: 40, y: 40, width: 180, height: 300 });
+  assert.equal(main.nodes[2].boundsBasis, "model");
+  assert.deepEqual(main.nodes[2].bounds, { x: 88, y: 133, width: 4, height: 4 });
+  assert.equal(main.edges[0].path.basis, "model");
   assert.equal(main.labels[0].boundsBasis, "unresolved");
   assert.equal(main.labels[0].geometry.x, 250);
-  assert.ok(main.overlapCoverage.skippedCells.includes("port"));
+  assert.ok(!main.overlapCoverage.skippedCells.includes("port"));
 });
 
 function box(id, parent, x, y, width, height, style = "")
@@ -275,7 +277,7 @@ test("queries reject invalid modes, arguments, or entity kinds", function()
     [{ mode: "neighbors", id: "a", depth: 6 }, /depth/],
     [{ mode: "neighbors", id: "a", direction: "input" }, /direction/],
     [{ mode: "neighbors", id: "a", includeVisualCandidates: "yes" }, /includeVisualCandidates/],
-    [{ mode: "neighbors", id: "wire" }, /block, group or port/],
+    [{ mode: "neighbors", id: "note" }, /block, group or port/],
     [{ mode: "contents", id: "a" }, /group or layer/],
   ])
   {

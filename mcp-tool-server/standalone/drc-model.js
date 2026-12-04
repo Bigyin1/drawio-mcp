@@ -12,6 +12,7 @@ function readCells(xml)
 {
   const parser = new SaxesParser();
   const cells = new Map();
+  const parsed = [], reserved = new Set();
   if (!xml.trim()) return { cells, settings: {} }; // An empty <diagram/> is a blank page.
   let cell, wrapper, geometry, points;
   let settings;
@@ -45,12 +46,19 @@ function readCells(xml)
           if (index >= 0) style[token.slice(0, index)] = token.slice(index + 1);
           else if (token) style[token] = "1";
         }
-        cell = { id: wrapper?.id ?? a.id, value: wrapper?.label ?? a.value ?? "", link: wrapper?.link ?? a.link, a, style,
+        cell = { id: wrapper?.id || a.id, value: wrapper?.label ?? a.value ?? "", link: wrapper?.link ?? a.link,
+          name: wrapper?.name ?? a.name, a, style,
           edge: a.edge === "1", vertex: a.vertex === "1", children: [], points: [] };
-        if (cell.id != null)
+        parsed.push(cell);
+        for (const id of [a.parent, a.source, a.target, style.sourcePort, style.targetPort])
+        {
+          if (id) reserved.add(id);
+        }
+        if (cell.id)
         {
           if (cells.has(cell.id)) throw new Error("Duplicate cell ID: " + cell.id);
           cells.set(cell.id, cell);
+          reserved.add(cell.id);
         }
         break;
       }
@@ -85,6 +93,21 @@ function readCells(xml)
     depth--;
   });
   parser.write(xml).close();
+  if (parsed.length !== cells.size)
+  {
+    // Keep document order and avoid resolving dangling references to an invented ID.
+    cells.clear();
+    let serial = 0;
+    for (const item of parsed)
+    {
+      if (!item.id)
+      {
+        do { item.id = "@anonymous:" + (++serial); } while (reserved.has(item.id));
+        item.syntheticId = true;
+      }
+      cells.set(item.id, item);
+    }
+  }
   for (const item of cells.values()) cells.get(item.a.parent)?.children.push(item);
   return { cells, settings };
 }
@@ -184,12 +207,14 @@ function labelFor(cell, box, owner)
   const lines = text.split("\n");
   const width = lines.reduce(function(w, line) { return Math.max(w, Array.from(line).length * size * 0.55); }, 0);
   const height = size * 1.2 * lines.length;
-  if (owner)
+  if (owner && (cell.edge || g?.relative === "1"))
   {
     const anchor = edgeLabelPoint(owner, g || {}, offset);
     if (!anchor) return;
-    box = { x: anchor.x - width / 2, y: anchor.y - height / 2, w: width, h: height };
+    box = !cell.edge && box.w > 0 && box.h > 0 ? { ...box, x: anchor.x, y: anchor.y } :
+      { x: anchor.x - width / 2, y: anchor.y - height / 2, w: width, h: height };
   }
+  else if (offset && g?.relative !== "1") box = { ...box, x: box.x + offset.x, y: box.y + offset.y };
   const free = s.text === "1" || s.shape === "text";
   const wrapped = s.whiteSpace === "wrap" && width > box.w && box.w > 0;
   let lineCount = 0;
@@ -248,16 +273,26 @@ export function readScene(xml, { allCells = false } = {})
     if (!allCells && !cell.visible) continue;
     const transformed = Boolean(number(s.rotation) % 360 || s.flipH === "1" || s.flipV === "1" ||
       s.direction && s.direction !== "east");
-    cell.untransformed = transformed || parent?.untransformed === true;
+    cell.untransformed = transformed;
     if (!allCells && transformed)
     {
       skipped.push(cell.id);
       continue;
     }
-    const relative = g.relative === "1" && cell.vertex;
+    const relative = g.relative === "1" && !cell.edge && parent != null;
     cell.box = { x: origin.x + number(g.x) * (relative ? origin.w : 1) + (relative ? number(cell.offset?.x) : 0),
       y: origin.y + number(g.y) * (relative ? origin.h : 1) + (relative ? number(cell.offset?.y) : 0),
       w: number(g.width), h: number(g.height) };
+    // mxGraph keeps the model origin for descendants. Only the displayed
+    // center of a relative vertex rotates about its immediate non-edge parent.
+    const childOrigin = cell.edge ? origin : cell.box;
+    if (cell.vertex && relative && !parent.edge && number(parent.style.rotation) % 360)
+    {
+      const angle = number(parent.style.rotation) * Math.PI / 180;
+      const p = center(parent.box), c = center(cell.box), dx = c.x - p.x, dy = c.y - p.y;
+      cell.box = { ...cell.box, x: p.x + dx * Math.cos(angle) - dy * Math.sin(angle) - cell.box.w / 2,
+        y: p.y + dx * Math.sin(angle) + dy * Math.cos(angle) - cell.box.h / 2 };
+    }
     cell.origin = origin;
     cell.layerId = parent?.layerId ?? (parent && parent.a.parent == null && !cell.vertex && !cell.edge ? cell.id : null);
     cell.edgeRelative = parent?.edge || parent?.edgeRelative === true;
@@ -267,7 +302,7 @@ export function readScene(xml, { allCells = false } = {})
     {
       for (let i = cell.children.length - 1; i >= 0; i--)
       {
-        stack.push({ cell: cell.children[i], origin: cell.vertex ? cell.box : origin });
+        stack.push({ cell: cell.children[i], origin: childOrigin });
       }
     }
   }

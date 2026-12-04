@@ -12,7 +12,8 @@ and check tools accept `.drawio`, `.xml`, and `.drawio.svg` or
 - `describe_diagram({path, page})` returns layers, groups, blocks, ports,
   edges and labels with page coordinates and explicit colors. Read
   `zOrder` and `overlaps` to see which figure is on top and where their
-  bounds intersect. Check `path.basis` before relying on route coordinates.
+  bounds intersect. Use `region` and `layers` to limit the result. Check
+  `path.basis` and its reason before relying on route coordinates.
 
 ## Find an entity or trace connections
 
@@ -20,9 +21,9 @@ Call `query_diagram` with a `path` and a `mode`.
 
 | Mode | Arguments and result |
 |---|---|
-| `search` | Pass `text` to match labels and layer names. Omit `page` to search across pages. Continue with `offset: nextOffset` when more matches are available. |
+| `search` | Pass `text` to match labels or filter by `id`, `kind` or `layer`. Use `kind: "block"` to include unnamed blocks. Omit `page` to search across pages. Continue with `offset: nextOffset` when more matches are available. |
 | `get` | Pass `id` to read a complete entity record. Select `page` when IDs repeat. |
-| `neighbors` | Pass `id` for a block, group or port. Use `direction: "in"` for upstream, `"out"` for downstream, or `"both"`. Set `depth` from 1 to 5. |
+| `neighbors` | Pass `id` for a block, group, port or wire. Set `depth` from 1 to 5. Use `direction: "in"`, `"out"` or `"both"`. Add `trace: "visual"` for a drawing with loose endpoints. |
 | `contents` | Pass a group or layer `id` for nested entities, internal connections and `boundaryEdges` that cross its scope. |
 
 ```json
@@ -32,27 +33,37 @@ Call `query_diagram` with a `path` and a `mode`.
 Use the returned page and entity ID to trace its incoming connections.
 
 ```json
-{"path":"docs/diagram.drawio.svg","page":"0","mode":"neighbors","id":"alu","direction":"in","depth":2,"includeVisualCandidates":true}
+{"path":"docs/diagram.drawio.svg","page":"0","mode":"neighbors","id":"alu","direction":"both","depth":2,"trace":"visual"}
 ```
 
-`visualCandidates.matches` reports possible connections near an arrow tip,
-including the saved `attachedTo`, candidate ID and distance in page units.
-Traversal uses the saved connections. Inspect the saved image when several
-candidates fit or the endpoint geometry is unavailable. Check `truncated`
-before treating a subgraph or candidate list as complete.
+`trace.transitions` identifies saved and inferred connections by ID.
+Inspect `trace.ambiguous` for competing contacts and
+`trace.unknownDirection` for loose wires without directional evidence.
+`includeVisualCandidates: true` adds nearby contacts to the saved graph
+query. Check `truncated` before treating a subgraph as complete.
 
 ## Inspect the rendering and check the diagram
 
-Use `get_diagram_image` on a saved PNG or SVG to receive an MCP image.
-For raw `.drawio` files, save the current page as a PNG or SVG using
-**Draw.io: Export To…** in VS Code and pass that path.
+Use `get_diagram_image` on a saved PNG or SVG, or pass an editable
+diagram to render a page. To inspect a detail, set the crop and zoom
+together. This renders a 120 by 80 page region at 3× into a 360 by 240 PNG.
 
 ```json
-{"path":"docs/diagram.drawio.svg","format":"png"}
+{"path":"docs/diagram.drawio","page":"0","format":"png","region":{"space":"page","x":80,"y":40,"width":120,"height":80},"scale":3}
 ```
 
-Omit `format` to receive the original image. PNG previews of SVG use the
-fallback text or images saved inside the SVG.
+Use `space: "image"` to crop an existing image by its pixel coordinates.
+For editable sources, `renderer: "native"` makes a model preview and
+`renderer: "firefox"` runs draw.io in the installed headless browser,
+including HTML labels. A saved SVG rendered directly to PNG uses its
+embedded fallbacks. Read `renderer` and `coverage` for the actual result.
+
+For code workflows, use `delivery: "file"` with a new `outputPath`, or
+`delivery: "base64"` to read image bytes from `data`. The JSON includes
+dimensions, MIME type and the source snapshot ID. Pass it as
+`imageMetadata` to `describe_diagram` along with an image-space region
+to locate cells within the crop. When `pageToImage` is unavailable, use
+image pixels to crop and page coordinates to query the model.
 
 Call `check_diagram({"path":"docs/diagram.drawio.svg","page":"0"})` for
 wiring and readability findings. Locate each issue by its cell IDs and
@@ -67,10 +78,15 @@ apparent-junction tolerance in page units.
 
 ```yaml
 onSave: true
+profile: manual
+excludeLayers: [Background]
 rules:
   wire-clearance: { level: warning, minGap: 8, minRun: 24 }
   apparent-junction: { level: warning, tolerance: 2 }
 ```
+
+In the manual profile, a clear loose-wire join is informational.
+Competing contacts remain findings to inspect.
 
 ## Create or edit a diagram
 

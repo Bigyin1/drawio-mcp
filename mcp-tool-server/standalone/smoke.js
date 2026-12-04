@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { crc32 } from "node:zlib";
+import { crc32, inflateSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { deflateRaw, deflate } from "pako";
 import { escapeXml } from "../../shared/semantic/xml-writer.js";
+import { pngChunks } from "../src/png-chunks.js";
 
 const binary = process.argv[2];
 const image = process.argv[3];
@@ -24,7 +25,8 @@ const transport = new StdioClientTransport(image == null
       command: executable,
       args: ["--workspace", workspace],
       cwd: root,
-      env: { HOME: root, XDG_CACHE_HOME: join(root, "cache") },
+      env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"),
+        ...(process.env.DRAWIO_FIREFOX ? { DRAWIO_FIREFOX: process.env.DRAWIO_FIREFOX } : {}) },
       stderr: "inherit",
     }
   : {
@@ -75,6 +77,43 @@ const second = technical.replace("Вход", "Вторая страница");
 const compressed = Buffer.from(deflateRaw(encodeURIComponent(second))).toString("base64");
 const multi = `<mxfile><diagram id="first" name="First">${technical}</diagram>` +
   `<diagram id="second" name="Second">${compressed}</diagram></mxfile>`;
+
+const manualModel = `<mxGraphModel><root>
+  <mxCell id="0"/>
+  <mxCell id="background" parent="0" value="Background"/>
+  <mxCell id="sheet" parent="background" vertex="1" style="fillColor=#eeeeee;strokeColor=none;">
+    <mxGeometry x="-50" y="-30" width="370" height="180" as="geometry"/>
+  </mxCell>
+  <mxCell id="blocks" parent="0" value="Blocks"><mxGeometry x="25" y="-5" as="geometry"/></mxCell>
+  <mxCell id="gate" parent="blocks" vertex="1" style="fillColor=#d5e8d4;strokeColor=#46823d;">
+    <mxGeometry x="0" y="20" width="60" height="40" as="geometry"/>
+  </mxCell>
+  <mxCell id="gate-label" value="&lt;b style=&quot;color:#b50000&quot;&gt;Logic gate&lt;/b&gt;" parent="gate" vertex="1" style="text;html=1;">
+    <mxGeometry x="2" y="10" width="56" height="20" as="geometry"/>
+  </mxCell>
+  <mxCell id="sink" parent="blocks" vertex="1">
+    <mxGeometry x="205" y="20" width="50" height="40" as="geometry"/>
+  </mxCell>
+  <mxCell id="port-1" parent="sink" vertex="1" style="ellipse;port=1;">
+    <mxGeometry relative="1" x="0" y="0.8" width="4" height="4" as="geometry"/>
+  </mxCell>
+  <mxCell id="port-2" parent="sink" vertex="1" style="ellipse;port=1;">
+    <mxGeometry relative="1" x="0" y="0.83" width="4" height="4" as="geometry"/>
+  </mxCell>
+  <mxCell id="wires" parent="0" value="Wires"/>
+  <mxCell id="first-part" parent="wires" source="gate" edge="1" style="edgeStyle=none;endArrow=none;exitX=1;exitY=0.5;exitPerimeter=0;">
+    <mxGeometry relative="1" as="geometry"><mxPoint x="150" y="35" as="targetPoint"/></mxGeometry>
+  </mxCell>
+  <mxCell parent="wires" edge="1" style="edgeStyle=none;endArrow=block;">
+    <mxGeometry relative="1" as="geometry"><mxPoint x="150" y="35" as="sourcePoint"/><mxPoint x="230" y="35" as="targetPoint"/></mxGeometry>
+  </mxCell>
+  <mxCell id="crossing" parent="wires" edge="1" style="edgeStyle=none;endArrow=none;">
+    <mxGeometry relative="1" as="geometry"><mxPoint x="110" y="0" as="sourcePoint"/><mxPoint x="110" y="60" as="targetPoint"/></mxGeometry>
+  </mxCell>
+  <mxCell id="tee" parent="wires" edge="1" style="edgeStyle=none;endArrow=none;">
+    <mxGeometry relative="1" as="geometry"><mxPoint x="188" y="85" as="sourcePoint"/><mxPoint x="188" y="35" as="targetPoint"/></mxGeometry>
+  </mxCell>
+</root></mxGraphModel>`;
 
 function pngWithMetadata(type, data)
 {
@@ -200,6 +239,56 @@ try
   const legacyData = Buffer.concat([Buffer.from("mxGraphModel\0\0"), deflate(encodeURIComponent(technical))]);
   writeFileSync(join(workspace, "legacy.drawio.png"), pngWithMetadata("zTXt", legacyData));
   assert.equal(await call("get_page", { path: "legacy.drawio.png", page: "0" }), technical);
+
+  const manualPath = "manual.drawio";
+  writeFileSync(join(workspace, manualPath), manualModel);
+  const manualSearch = JSON.parse(await call("query_diagram", { path: manualPath, mode: "search", text: "Logic gate", kind: "block" }));
+  assert.equal(manualSearch.matches[0].id, "gate");
+  const trace = JSON.parse(await call("query_diagram", {
+    path: manualPath, mode: "neighbors", id: "first-part", depth: 3, trace: "visual",
+  }));
+  assert.ok(trace.trace.transitions.some(function(item) { return item.basis === "inferred"; }));
+  assert.ok(!trace.edges.some(function(edge) { return edge.id === "crossing"; }));
+  const region = { space: "page", x: 20, y: 10, width: 75, height: 50 };
+  const preview = await client.callTool({ name: "get_diagram_image", arguments: {
+    path: manualPath, region, scale: 2, delivery: "file", outputPath: "detail.png",
+  } });
+  assert.equal(Boolean(preview.isError), false, JSON.stringify(preview.content));
+  const detail = preview.structuredContent;
+  assert.deepEqual(detail, JSON.parse(preview.content[0].text));
+  assert.deepEqual([detail.width, detail.height], [150, 100]);
+  assert.deepEqual(detail.pageToImage, { scaleX: 2, scaleY: 2, offsetX: -40, offsetY: -20 });
+  const detailBytes = readFileSync(join(workspace, "detail.png"));
+  assert.equal(detailBytes.readUInt32BE(16), 150);
+  const filtered = JSON.parse(await call("describe_diagram", {
+    path: manualPath, region: { space: "image", x: 0, y: 0, width: 150, height: 100 },
+    imageMetadata: detail, layers: ["Blocks", "Wires"],
+  }));
+  assert.ok(filtered.pages[0].nodes.some(function(node) { return node.id === "gate" && node.bounds.x === 25; }));
+  assert.ok(!filtered.pages[0].nodes.some(function(node) { return node.id === "sink" || node.id === "sheet"; }));
+  const pixels = JSON.parse(await call("get_diagram_image", {
+    path: "detail.png", region: { space: "image", x: 8, y: 8, width: 24, height: 20 },
+    scale: 2, delivery: "base64",
+  }));
+  assert.deepEqual([pixels.width, pixels.height], [48, 40]);
+  if (process.env.DRAWIO_FIREFOX && image == null)
+  {
+    const accurate = await client.callTool({ name: "get_diagram_image", arguments: {
+      path: manualPath, region, scale: 2, renderer: "firefox", delivery: "file", outputPath: "firefox.png",
+    } });
+    assert.equal(Boolean(accurate.isError), false, JSON.stringify(accurate.content));
+    assert.ok(accurate.structuredContent.coverage.htmlLabels > 0);
+    assert.deepEqual(accurate.structuredContent.pageToImage, detail.pageToImage);
+    const sample = JSON.parse(await call("get_diagram_image", {
+      path: "firefox.png", region: { space: "image", x: 18, y: 16, width: 1, height: 1 }, delivery: "base64",
+    }));
+    const chunks = [];
+    for (const chunk of pngChunks(Buffer.from(sample.data, "base64")))
+    {
+      if (chunk.type === "IDAT") chunks.push(chunk.data);
+    }
+    assert.deepEqual([...inflateSync(Buffer.concat(chunks)).subarray(1, 4)], [213, 232, 212]);
+  }
 
   const configPath = join(workspace, ".drawio-drc.yaml");
   const looseModel = technical.replace('source="a" target="b" parent="group" style="endArrow=block;"',

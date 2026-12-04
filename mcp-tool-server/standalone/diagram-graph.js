@@ -1,6 +1,7 @@
 import { decompressDiagram, findPage, parseDiagrams } from "../src/pages.js";
 import { rotatedBounds } from "../../shared/mx-model.js";
 import { decodeEntities, edgeLabelPoint, plainText, readScene, usesEditorRouting } from "./drc-model.js";
+import { filterGraphPage, pageContentBounds } from "./diagram-region.js";
 
 const XML_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 const MAX_OVERLAPS = 1000;
@@ -36,6 +37,7 @@ function identity(cell)
     if (cell.style[key] !== undefined) colors[name] = cell.style[key];
   }
   return { id: cell.id, parentId: cell.a.parent ?? null, layerId: cell.layerId ?? null,
+    ...(cell.syntheticId ? { syntheticId: true } : {}), name: cell.name,
     visible: cell.visible ?? null, link: cell.link, colors: Object.keys(colors).length ? colors : undefined };
 }
 
@@ -58,6 +60,7 @@ function describeEndpoint(pin, point, cells, portIds)
   }
   return {
     cellId: pin.cell,
+    status: pin.missingCell || pin.missingPort ? "missing" : pin.cell == null && pin.port == null ? "free" : "attached",
     portId,
     blockId: portId ? pin.portParent ?? (pin.port ? pin.cell : terminal?.a.parent) : undefined,
     ...(pin.missingCell || pin.missingPort ? { unresolved: true } : {}),
@@ -66,7 +69,23 @@ function describeEndpoint(pin, point, cells, portIds)
   };
 }
 
-function describeEdge(cell, scene, portIds)
+function routeReason(cell, scene, pins)
+{
+  if (!cell.origin) return "missing-parent";
+  if (usesEditorRouting(cell.style)) return "editor-routing";
+  if (cell.untransformed || cell.edgeRelative) return "unsupported-transform";
+  for (const end of ["source", "target"])
+  {
+    const pin = pins[end], target = scene.cells.get(pin.port ?? pin.cell);
+    if (pin.missingCell || pin.missingPort) return "missing-" + end + "-reference";
+    if (target?.edge || target?.edgeRelative) return "edge-terminal";
+    if (target?.untransformed) return "transformed-terminal";
+    if (pin.cell == null && !cell[end + "Point"]) return "missing-" + end + "-point";
+  }
+  return "unresolved-geometry";
+}
+
+function describeEdge(cell, scene, portIds, textBox)
 {
   const pins = scene.pins.get(cell.id);
   const segments = cell.route?.segments;
@@ -88,13 +107,16 @@ function describeEdge(cell, scene, portIds)
     ...identity(cell),
     label,
     labelPosition: segments && label ? edgeLabelPoint(cell.route, cell.g || {}, cell.offset) : undefined,
+    labelBounds: textBox && { x: textBox.x, y: textBox.y, width: textBox.w, height: textBox.h },
+    labelBoundsBasis: textBox ? "estimate" : undefined,
     labelGeometry: label ? geometryOf(cell) : undefined,
     source: describeEndpoint(pins.source, points?.[0] ?? (pins.source.cell == null ? sourcePoint : undefined), scene.cells, portIds),
     target: describeEndpoint(pins.target, points?.at(-1) ?? (pins.target.cell == null ? targetPoint : undefined), scene.cells, portIds),
     routing: cell.style.edgeStyle || undefined,
     startArrow: cell.style.startArrow ?? "none",
     endArrow: cell.style.endArrow ?? "classic",
-    path: { basis, points, waypoints, ...(!cell.origin ? { localWaypoints: cell.points } : {}) },
+    path: { basis, points, waypoints, ...(!points ? { reason: routeReason(cell, scene, pins) } : {}),
+      ...(!cell.origin ? { localWaypoints: cell.points } : {}) },
   };
 }
 
@@ -117,12 +139,25 @@ function kindOf(cell, scene, portIds)
   return "block";
 }
 
-function describeVertex(cell, scene, portIds)
+function describeVertex(cell, scene, portIds, textBox)
 {
   const owner = scene.cells.get(cell.a.parent);
   const kind = kindOf(cell, scene, portIds);
   const { box, style } = cell;
-  const bounds = cell.g && box && !cell.edgeRelative ? { x: box.x, y: box.y, width: box.w, height: box.h } : undefined;
+  const relative = cell.g?.relative === "1";
+  const position = owner?.route && relative ? edgeLabelPoint(owner.route, cell.g, cell.offset) : undefined;
+  let frame = cell.g && box && (!cell.edgeRelative || owner?.edge && !relative && !owner.edgeRelative) ? box : undefined;
+  if (position) frame = { ...box, ...position };
+  if (frame && kind === "label" && !relative && cell.offset)
+  {
+    frame = { ...frame, x: frame.x + cell.offset.x, y: frame.y + cell.offset.y };
+  }
+  const labelFrame = kind === "label" && frame && (!frame.w || !frame.h) ? textBox : undefined;
+  const display = labelFrame ?? frame;
+  const unrotated = display && { x: display.x, y: display.y, width: display.w, height: display.h };
+  const rotation = Number(style.rotation ?? 0);
+  const rotated = unrotated && Number.isFinite(rotation) && rotation % 360 !== 0;
+  const bounds = rotated ? rotatedBounds(unrotated, rotation) : unrotated;
   return {
     ...identity(cell),
     kind,
@@ -134,8 +169,10 @@ function describeVertex(cell, scene, portIds)
     }),
     ownerId: owner?.edge ? owner.id : undefined,
     bounds,
-    boundsBasis: bounds ? (cell.untransformed ? "untransformed" : "model") : "unresolved",
-    position: owner?.route ? edgeLabelPoint(owner.route, cell.g || {}, cell.offset) : undefined,
+    boundsBasis: bounds ? (labelFrame || position ? "estimate" : "model") : "unresolved",
+    unrotatedBounds: rotated ? unrotated : undefined,
+    position,
+    localGeometry: geometryOf(cell),
     geometry: !bounds || cell.g?.relative === "1" ? geometryOf(cell) : undefined,
     rotation: style.rotation == null ? undefined : Number(style.rotation),
     collapsed: cell.a.collapsed === "1" || undefined,
@@ -155,7 +192,7 @@ function fillOpacity(style, fillColor)
 function describeOverlaps(nodes, cells)
 {
   const shapes = [], overlaps = [], skippedCells = [];
-  for (const { id, bounds, visible, parentId, rotation, zOrder } of nodes)
+  for (const { id, bounds, visible, zOrder } of nodes)
   {
     const { style } = cells.get(id);
     if (visible === false || Number(style.opacity) === 0) continue;
@@ -164,14 +201,13 @@ function describeOverlaps(nodes, cells)
     const groupStyle = style.group === "1" || style.shape === "group";
     const fillColor = style.fillColor ?? (groupStyle ? "none" : undefined);
     if (groupStyle && fillColor === "none" && (style.strokeColor ?? "none") === "none") continue;
-    if (!bounds || cells.get(parentId)?.untransformed)
+    if (!bounds)
     {
       skippedCells.push(id);
       continue;
     }
     if (bounds.width <= 0 || bounds.height <= 0) continue;
-    const box = Number.isFinite(rotation) && rotation % 360 ? rotatedBounds(bounds, rotation) : bounds;
-    shapes.push({ id, zOrder, box, fillOpacity: fillOpacity(style, fillColor) });
+    shapes.push({ id, zOrder, box: bounds, fillOpacity: fillOpacity(style, fillColor) });
   }
 
   // Sweep from left to right. Dense pages still need a limit on both pair
@@ -215,6 +251,7 @@ function pageGraph(diagram, scene, includeOverlaps)
   const { index, attrs } = diagram;
   const { cells, pins, settings } = scene;
   const layers = [], nodes = [], edges = [], labels = [];
+  const textBounds = new Map(scene.labels.map(function(label) { return [label.id, label.box]; }));
   const portIds = new Set();
   for (const ends of pins.values())
   {
@@ -234,24 +271,25 @@ function pageGraph(diagram, scene, includeOverlaps)
   }
   for (const cell of cells.values())
   {
-    if (cell.edge) edges.push(describeEdge(cell, scene, portIds));
+    if (cell.edge) edges.push(describeEdge(cell, scene, portIds, textBounds.get(cell.id)));
     else if (cell.vertex)
     {
-      const node = describeVertex(cell, scene, portIds);
+      const node = describeVertex(cell, scene, portIds, textBounds.get(cell.id));
       (node.kind === "label" ? labels : nodes).push(node);
     }
   }
   const size = settings.pageWidth != null && settings.pageHeight != null ?
     { width: Number(settings.pageWidth), height: Number(settings.pageHeight), scale: Number(settings.pageScale ?? 1) } : undefined;
-  return { index, id: attrs.id ?? null, name: attrs.name ?? null, group: attrs.group, size,
+  const page = { index, id: attrs.id ?? null, name: attrs.name ?? null, group: attrs.group, size,
     backgroundPageId: settings.backgroundPage, backgroundColor: settings.background, layers, nodes, edges, labels,
     ...(includeOverlaps ? describeOverlaps(nodes, cells) : {}) };
+  page.contentBounds = pageContentBounds(page);
+  return page;
 }
 
-export function* readGraphPages(xml, page, { includeOverlaps = true } = {})
+export function pageDiagrams(xml)
 {
-  const diagrams = parseDiagrams(xml);
-  const decoded = diagrams.map(function(diagram)
+  return parseDiagrams(xml).map(function(diagram)
   {
     const attrs = Object.fromEntries(Object.entries(diagram.attrs).map(function([key, value])
     {
@@ -259,7 +297,12 @@ export function* readGraphPages(xml, page, { includeOverlaps = true } = {})
     }));
     return { ...diagram, attrs };
   });
-  const selected = page == null ? decoded : [findPage(decoded, page)];
+}
+
+export function* readGraphPages(xml, page, { includeOverlaps = true } = {})
+{
+  const diagrams = pageDiagrams(xml);
+  const selected = page == null ? diagrams : [findPage(diagrams, page)];
   for (const diagram of selected)
   {
     const scene = readScene(decompressDiagram(diagram.body), { allCells: true });
@@ -267,7 +310,10 @@ export function* readGraphPages(xml, page, { includeOverlaps = true } = {})
   }
 }
 
-export function describeGraph(xml, page)
+export function describeGraph(xml, page, options = {})
 {
-  return { coordinateSpace: "page", pages: Array.from(readGraphPages(xml, page), function(result) { return result.page; }) };
+  return { coordinateSpace: "page", pages: Array.from(readGraphPages(xml, page), function(result)
+  {
+    return filterGraphPage(result.page, options);
+  }) };
 }

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { inspectXml } from "../src/inspect-xml.js";
@@ -6,7 +6,8 @@ import { assertPagePath, decompressDiagram, findPage, getPageXml, parseDiagrams,
 import { readPngDiagram } from "./png.js";
 import { workspaceConfig } from "./drc-config.js";
 import { checkPage, focusSvg } from "./drc.js";
-import { describeGraph } from "./diagram-graph.js";
+import { describeGraph, readGraphPages } from "./diagram-graph.js";
+import { filterGraphPage, savedSvgViewport, validateRegion } from "./diagram-region.js";
 import { queryDiagramSchema, queryGraph } from "./diagram-query.js";
 
 export { queryDiagramSchema };
@@ -52,9 +53,8 @@ function readSvgDiagram(svg)
   return value.startsWith("%") ? decodeURIComponent(value) : value;
 }
 
-export function read(path)
+export function read(path, bytes = readFileSync(path))
 {
-  const bytes = readFileSync(path);
   switch (imageFormat(path))
   {
     case "svg": return asMxfile(readSvgDiagram(bytes.toString("utf8")));
@@ -100,19 +100,47 @@ export function getPage(path, page)
   return getPageXml(read(path), page);
 }
 
-export function describe(path, page)
+export function describe(path, page, options = {})
 {
   assertPath(path);
-  return describeGraph(read(path), page);
+  const bytes = readFileSync(path);
+  const xml = read(path, bytes);
+  const region = validateRegion(options.region);
+  const { imageMetadata } = options;
+  const snapshotId = createHash("sha256").update(bytes).digest("hex");
+  if (imageMetadata !== undefined && imageMetadata?.snapshotId !== snapshotId)
+  {
+    throw new Error("Image metadata belongs to a different file snapshot. Request a fresh image.");
+  }
+  let viewport = imageMetadata ? { page: imageMetadata.page, pageToImage: imageMetadata.pageToImage, basis: "image-metadata" } : null;
+  const graph = describeGraph(xml, page);
+  if (!imageMetadata && imageFormat(path) === "svg")
+  {
+    // A saved SVG pictures one page of a possibly multi-page document. Checking
+    // all pages avoids mistaking reused cell IDs for an anchor on a selected page.
+    const candidates = page == null ? graph.pages : Array.from(readGraphPages(xml, undefined, { includeOverlaps: false }), function(entry) { return entry.page; });
+    viewport = savedSvgViewport(bytes.toString("utf8"), candidates);
+  }
+  let pages = graph.pages;
+  if (region?.space === "image")
+  {
+    if (!viewport?.pageToImage || !Number.isInteger(viewport.page?.index)) throw new Error("Image-to-page mapping unavailable for this image. Supply imageMetadata from get_diagram_image or use page space.");
+    if (page == null) pages = pages.filter(function(p) { return p.index === viewport.page.index; });
+    if (!pages.length) throw new Error("Image metadata refers to an unknown page.");
+  }
+  return { coordinateSpace: "page", snapshotId, imageViewport: viewport, pages: pages.map(function(p)
+  {
+    return filterGraphPage(p, { ...options, viewport });
+  }) };
 }
 
 export function query(path, options)
 {
   assertPath(path);
   const xml = read(path);
-  const tolerance = options.mode === "neighbors" && options.includeVisualCandidates === true
-    ? workspaceConfig().rules["apparent-junction"].tolerance : undefined;
-  return queryGraph(xml, options, tolerance);
+  const config = options.mode === "neighbors" && (options.trace === "visual" || options.includeVisualCandidates === true)
+    ? workspaceConfig() : undefined;
+  return queryGraph(xml, options, config?.rules["apparent-junction"].tolerance, config?.excludeLayers);
 }
 
 function pageReport(checked, offset)

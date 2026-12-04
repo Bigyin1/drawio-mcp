@@ -1,6 +1,7 @@
 import { readGraphPages } from "./diagram-graph.js";
 import { DEFAULT_JUNCTION_TOLERANCE } from "./drc-config.js";
 import { findVisualConnections } from "./visual-connections.js";
+import { traceDiagram } from "./trace-diagram.js";
 
 const MAX_ENTITIES = 100;
 const MAX_CONNECTIONS = 200;
@@ -13,13 +14,16 @@ export const queryDiagramSchema =
     path: { type: "string", description: "Local .drawio, .xml, .drawio.svg or .drawio.png file." },
     page: { type: "string", description: "Optional zero-based index as a string, exact page name or page ID." },
     mode: { type: "string", enum: ["search", "get", "neighbors", "contents"] },
-    text: { type: "string", description: "Label or layer name substring for search." },
-    id: { type: "string", description: "Exact entity ID for get, neighbors or contents." },
+    text: { type: "string", description: "Search IDs, names, labels and blocks containing a matching text cell. Detached annotations return matchBasis=geometry." },
+    id: { type: "string", description: "Exact entity ID for get, neighbors, contents or search." },
+    kind: { type: "string", enum: ["layer", "block", "group", "port", "edge", "label"], description: "Entity kind for search." },
+    layer: { type: "string", description: "Exact layer ID or name for search." },
     limit: { type: "integer", minimum: 1, maximum: 100, default: 20, description: "Search page size." },
     offset: { type: "integer", minimum: 0, default: 0, description: "Search offset or nextOffset from the previous result." },
     depth: { type: "integer", minimum: 1, maximum: 5, default: 1, description: "Connection hops for neighbors." },
     direction: { type: "string", enum: ["in", "out", "both"], default: "both", description: "Direction of the saved edges to follow in neighbors." },
     includeVisualCandidates: { type: "boolean", default: false, description: "Include geometrically plausible alternate connections in neighbors." },
+    trace: { type: "string", enum: ["saved", "visual"], default: "saved", description: "In neighbors, follow saved connections or also trace uniquely matched free endpoints." },
   },
   required: ["path", "mode"],
 };
@@ -42,22 +46,80 @@ function normalized(text)
   return text.normalize("NFC").trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
-function search(pages, text, limit, offset)
+function matchingLabels(page, term)
 {
-  const term = normalized(text);
+  const saved = new Map(), visual = new Map();
+  if (!term) return { saved, visual };
+  const blocks = page.nodes.filter(function(node)
+  {
+    return node.kind === "block" && node.visible && node.bounds?.width > 0 && node.bounds.height > 0;
+  }).sort(function(a, b) { return a.bounds.width * a.bounds.height - b.bounds.width * b.bounds.height; });
+  for (const label of page.labels)
+  {
+    if (!label.label || !normalized(label.label).includes(term)) continue;
+    if (label.parentId !== label.layerId)
+    {
+      if (!saved.has(label.parentId)) saved.set(label.parentId, label);
+      continue;
+    }
+    if (!label.visible || !label.bounds) continue;
+    // Text often lives on its own layer. Report the smallest containing
+    // block(s) explicitly as visual candidates. Equal footprints stay ambiguous.
+    const text = label.bounds;
+    let bestArea = Infinity;
+    for (const node of blocks)
+    {
+      const box = node.bounds, area = box.width * box.height;
+      if (area > bestArea) break;
+      if (box.x > text.x || box.y > text.y || box.x + box.width < text.x + text.width ||
+          box.y + box.height < text.y + text.height) continue;
+      bestArea = area;
+      if (!visual.has(node.id)) visual.set(node.id, label);
+    }
+  }
+  return { saved, visual };
+}
+
+function search(pages, options, limit, offset)
+{
+  const { text, id, layer, kind: requiredKind } = options;
+  for (const [field, value] of Object.entries({ text, id, layer }))
+  {
+    if (value !== undefined && (typeof value !== "string" || !value.trim())) throw new Error("search requires non-empty " + field + ".");
+  }
+  if (requiredKind !== undefined && !queryDiagramSchema.properties.kind.enum.includes(requiredKind)) throw new Error("Unknown search kind.");
+  if ([text, id, layer, requiredKind].every(function(value) { return value === undefined; })) throw new Error("search requires text, id, kind or layer.");
+  const term = text && normalized(text);
   const matches = [];
   let found = 0;
   for (const { page } of pages)
   {
     const ref = pageRef(page);
+    const layers = new Set(page.layers.filter(function(l) { return l.id === layer || l.name === layer; }).map(function(l) { return l.id; }));
+    const owners = matchingLabels(page, term);
     for (const { kind, entity } of entities(page))
     {
+      if ((requiredKind && kind !== requiredKind) || (id && id !== entity.id) ||
+          (layer && !layers.has(kind === "layer" ? entity.id : entity.layerId))) continue;
       const label = entity.label ?? entity.name;
-      if (!label || !normalized(label).includes(term)) continue;
+      const direct = !term || [entity.label, entity.name, entity.id].some(function(field)
+      {
+        return field && normalized(field).includes(term);
+      });
+      const associated = !direct ? owners.saved.get(entity.id) ?? owners.visual.get(entity.id) : null;
+      if (!direct && !associated) continue;
       if (found++ < offset) continue;
       if (matches.length === limit) return { matches, nextOffset: found - 1 };
-      const excerpt = label.length > 200 ? label.slice(0, 199).replace(/[\uD800-\uDBFF]$/u, "") + "…" : label;
-      matches.push({ page: ref, id: entity.id, kind, label: excerpt });
+      const value = associated?.label ?? label ?? null;
+      const excerpt = value?.length > 200 ? value.slice(0, 199).replace(/[\uD800-\uDBFF]$/u, "") + "…" : value;
+      const match = { page: ref, id: entity.id, kind, label: excerpt };
+      if (associated)
+      {
+        match.matchedLabelId = associated.id;
+        match.matchBasis = owners.saved.has(entity.id) ? "parent" : "geometry";
+      }
+      if (kind === "label" && entity.parentId !== entity.layerId) match.ownerId = entity.parentId;
+      matches.push(match);
     }
   }
   return { matches, nextOffset: null };
@@ -167,11 +229,34 @@ function subgraph(page, records, rootId, selection, { includeTerminals = false }
   return graph;
 }
 
-function neighbors(page, scene, records, rootId, { depth, direction, includeVisualCandidates, visualTolerance })
+function neighbors(page, scene, records, rootId, options)
 {
-  if (records.get(rootId).section !== "nodes")
+  const { depth, direction, includeVisualCandidates, visualTolerance, trace } = options;
+  const rootSection = records.get(rootId).section;
+  if (rootSection !== "nodes" && rootSection !== "edges")
   {
-    throw new Error("neighbors requires the ID of a block, group or port.");
+    throw new Error("neighbors requires a block, group or port ID, or an edge ID.");
+  }
+  if (trace === "visual" || rootSection === "edges")
+  {
+    const result = traceDiagram(page, scene, records, rootId, options, MAX_ENTITIES, MAX_CONNECTIONS);
+    const selection = { ids: result.nodeIds, edges: [], boundaryEdges: [], truncated: result.limited };
+    for (const step of result.evidence.transitions)
+    {
+      if (step.candidateKind === "port") addEntity(selection, step.candidateId);
+    }
+    for (const id of result.edgeIds)
+    {
+      const complete = ["source", "target"].every(function(end) { return result.resolved.has(JSON.stringify([id, end])); });
+      (complete ? selection.edges : selection.boundaryEdges).push(records.get(id).entity);
+    }
+    const graph = subgraph(page, records, rootId, selection);
+    graph.trace = result.evidence;
+    if (includeVisualCandidates)
+    {
+      graph.visualCandidates = findVisualConnections(page, scene, result.nodeIds, result.edgeIds, direction, visualTolerance, options.excludedLayers);
+    }
+    return graph;
   }
   const incidences = new Map();
   for (const edge of page.edges)
@@ -221,7 +306,7 @@ function neighbors(page, scene, records, rootId, { depth, direction, includeVisu
   const graph = subgraph(page, records, rootId, selection, { includeTerminals: true });
   if (includeVisualCandidates)
   {
-    graph.visualCandidates = findVisualConnections(page, scene, visited, seenEdges, direction, visualTolerance);
+    graph.visualCandidates = findVisualConnections(page, scene, visited, seenEdges, direction, visualTolerance, options.excludedLayers);
   }
   return graph;
 }
@@ -268,9 +353,9 @@ function contents(page, records, rootId, kind)
   return subgraph(page, records, rootId, selection);
 }
 
-export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLERANCE)
+export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLERANCE, excludedLayers = [])
 {
-  const { page, mode, text, id, limit = 20, offset = 0, depth = 1, direction = "both", includeVisualCandidates = false } = options;
+  const { page, mode, id, limit = 20, offset = 0, depth = 1, direction = "both", includeVisualCandidates = false } = options;
   if (page !== undefined && (typeof page !== "string" || !page.trim())) throw new Error("page must be a non-empty string.");
   if (!["search", "get", "neighbors", "contents"].includes(mode))
   {
@@ -280,10 +365,9 @@ export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLE
   const pages = readGraphPages(xml, page, { includeOverlaps: false });
   if (mode === "search")
   {
-    if (typeof text !== "string" || !text.trim()) throw new Error("search requires non-empty text.");
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("limit must be an integer from 1 to 100.");
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("offset must be a non-negative integer.");
-    return search(pages, text, limit, offset);
+    return search(pages, options, limit, offset);
   }
 
   if (typeof id !== "string" || !id.trim()) throw new Error(`${mode} requires an exact entity ID.`);
@@ -292,6 +376,7 @@ export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLE
     if (!Number.isSafeInteger(depth) || depth < 1 || depth > 5) throw new Error("depth must be an integer from 1 to 5.");
     if (!["in", "out", "both"].includes(direction)) throw new Error('direction must be "in", "out" or "both".');
     if (typeof includeVisualCandidates !== "boolean") throw new Error("includeVisualCandidates must be a boolean.");
+    if (!["saved", "visual"].includes(options.trace ?? "saved")) throw new Error('trace must be "saved" or "visual".');
   }
   const { page: matchedPage, scene, kind, entity } = locate(pages, id);
   if (mode === "get") return { coordinateSpace: "page", page: pageRef(matchedPage), kind, entity };
@@ -303,7 +388,8 @@ export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLE
   }
   if (mode === "neighbors")
   {
-    return neighbors(matchedPage, scene, records, id, { depth, direction, includeVisualCandidates, visualTolerance });
+    return neighbors(matchedPage, scene, records, id, { depth, direction, includeVisualCandidates, visualTolerance,
+      trace: options.trace ?? "saved", excludedLayers });
   }
   return contents(matchedPage, records, id, kind);
 }

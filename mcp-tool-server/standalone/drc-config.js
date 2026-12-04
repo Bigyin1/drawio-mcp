@@ -30,13 +30,19 @@ function mapping(value, keys, location)
 
 export function configure(input = {}, onSave = false)
 {
-  mapping(input, ["onSave", "rules", "ignore"], "config");
+  mapping(input, ["onSave", "rules", "ignore", "profile", "excludeLayers"], "config");
+  const { profile = "strict", excludeLayers = [] } = input;
+  if (!["strict", "manual"].includes(profile)) throw new Error('profile must be "strict" or "manual"');
+  if (!Array.isArray(excludeLayers) || !excludeLayers.every(function(id) { return typeof id === "string" && id.trim(); }))
+  {
+    throw new Error("excludeLayers must be a list of layer IDs or names");
+  }
   if (Object.hasOwn(input, "onSave") && typeof input.onSave !== "boolean")
   {
     throw new Error("onSave must be a boolean");
   }
   const names = Object.keys(thresholds);
-  const levels = ["off", "warning", "error"];
+  const levels = ["off", "info", "warning", "error"];
   const rules = {};
   const overrides = mapping(input.rules === undefined ? {} : input.rules, names, "rules");
   for (const [name, defaults] of Object.entries(thresholds))
@@ -64,7 +70,7 @@ export function configure(input = {}, onSave = false)
       throw new Error("Each ignore entry needs a rule, cell IDs as strings and optionally a page ID");
     }
   }
-  return { onSave: input.onSave ?? onSave, rules, ignore };
+  return { onSave: input.onSave ?? onSave, rules, ignore, profile, excludeLayers };
 }
 
 export function workspaceConfig()

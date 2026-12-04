@@ -3,13 +3,36 @@ import { pointDistance, samePin } from "./drc-model.js";
 const MAX_COMPARISONS = 2000000;
 const MAX_MATCHES = 100;
 
-function visibleWire(cell)
+export function visibleWire(cell)
 {
   return cell.visible === true && cell.style.strokeColor !== "none" && cell.style.strokeOpacity !== "0";
 }
 
-function shapeDistance({ x, y }, { bounds, kind })
+export function shapeDistance({ x, y }, { bounds, kind, shape, rotation, unrotatedBounds })
 {
+  if (unrotatedBounds)
+  {
+    bounds = unrotatedBounds;
+    const cx = bounds.x + bounds.width / 2, cy = bounds.y + bounds.height / 2;
+    const dx = x - cx, dy = y - cy, angle = -rotation * Math.PI / 180;
+    x = cx + Math.cos(angle) * dx - Math.sin(angle) * dy;
+    y = cy + Math.sin(angle) * dx + Math.cos(angle) * dy;
+  }
+  if (["ellipse", "rhombus"].includes(shape) && bounds.width > 0 && bounds.height > 0)
+  {
+    const rx = bounds.width / 2, ry = bounds.height / 2;
+    const dx = Math.abs(x - bounds.x - rx), dy = Math.abs(y - bounds.y - ry);
+    if (shape === "rhombus")
+    {
+      if (kind === "port" && dx / rx + dy / ry <= 1) return 0;
+      return pointDistance({ x: dx, y: dy }, { a: { x: rx, y: 0 }, b: { x: 0, y: ry }, length: Math.hypot(rx, ry) });
+    }
+    const radial = Math.hypot(dx / rx, dy / ry);
+    if (kind === "port" && radial <= 1) return 0;
+    if (radial === 0) return Math.min(rx, ry);
+    // Radial projection gives a conservative upper bound on the distance.
+    return Math.hypot(dx, dy) * Math.abs(1 - 1 / radial);
+  }
   const right = bounds.x + bounds.width, bottom = bounds.y + bounds.height;
   const dx = Math.max(bounds.x - x, x - right, 0), dy = Math.max(bounds.y - y, y - bottom, 0);
   if (dx || dy) return Math.hypot(dx, dy);
@@ -34,9 +57,9 @@ function compareMatches(a, b)
   return a.distance - b.distance;
 }
 
-export function findVisualConnections(page, scene, nodeIds, edgeIds, direction, tolerance)
+export function candidateShapes(page, scene)
 {
-  const shapes = page.nodes.filter(function(node)
+  return page.nodes.filter(function(node)
   {
     const { a, style } = scene.cells.get(node.id);
     const emptyGroup = (style.group === "1" || style.shape === "group") &&
@@ -45,7 +68,21 @@ export function findVisualConnections(page, scene, nodeIds, edgeIds, direction, 
       (node.kind === "port" || node.bounds.width > 0 && node.bounds.height > 0) &&
       (a.connectable ?? style.connectable) !== "0" && style.pointerEvents !== "0";
   });
-  const wires = scene.edges.filter(function(wire) { return visibleWire(wire.cell); });
+}
+
+export function excludedLayerIds(page, names)
+{
+  return new Set(page.layers.filter(function(layer)
+  {
+    return names.includes(layer.id) || names.includes(layer.name);
+  }).map(function(layer) { return layer.id; }));
+}
+
+export function findVisualConnections(page, scene, nodeIds, edgeIds, direction, tolerance, excludeLayers = [])
+{
+  const excluded = excludedLayerIds(page, excludeLayers);
+  const shapes = candidateShapes(page, scene).filter(function(shape) { return !excluded.has(shape.layerId); });
+  const wires = scene.edges.filter(function(wire) { return visibleWire(wire.cell) && !excluded.has(wire.cell.layerId); });
   const nearbyShapes = shapes.filter(function(shape)
   {
     return nodeIds.has(shape.id) || shape.kind === "port" && nodeIds.has(shape.parentId);
@@ -94,7 +131,7 @@ export function findVisualConnections(page, scene, nodeIds, edgeIds, direction, 
     for (const edge of page.edges)
     {
       const cell = scene.cells.get(edge.id);
-      if (!visibleWire(cell)) continue;
+      if (!visibleWire(cell) || excluded.has(cell.layerId)) continue;
       const inGraph = edgeIds.has(edge.id);
       for (const end of ["source", "target"])
       {

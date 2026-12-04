@@ -1,5 +1,5 @@
 import { escapeXml } from "../../shared/semantic/xml-writer.js";
-import { pointDistance, readScene, samePin } from "./drc-model.js";
+import { plainText, pointDistance, readScene, samePin } from "./drc-model.js";
 
 const round = function(n) { return Math.round(n * 100) / 100; };
 const bounds = function(a, b)
@@ -150,7 +150,22 @@ export function checkPage(xml, page, config, previous)
 {
   const scene = readScene(xml);
   const { rules } = config;
+  const excluded = new Set();
+  for (const cell of scene.cells.values())
+  {
+    if (cell.id === cell.layerId && (config.excludeLayers.includes(cell.id) ||
+        config.excludeLayers.includes(plainText(cell.value, cell.style.html === "1")))) excluded.add(cell.id);
+  }
+  if (excluded.size)
+  {
+    const included = function(record) { return !excluded.has(scene.cells.get(record.id)?.layerId); };
+    scene.edges = scene.edges.filter(included);
+    scene.shapes = scene.shapes.filter(included);
+    scene.labels = scene.labels.filter(included);
+    scene.skipped = scene.skipped.filter(function(id) { return included({ id }); });
+  }
   const findings = [], seen = new Set();
+  const junctions = new Map();
   const changes = previous === undefined ? [] : changedConnections(readScene(previous).pins, scene.pins);
   function add(rule, cells, region, basis, details)
   {
@@ -160,6 +175,39 @@ export function checkPage(xml, page, config, previous)
       return e.rule === rule && (e.page == null || e.page === page.id) && e.cells.every(function(id) { return cells.includes(id); });
     })) return;
     const location = region && { x: round(region.x), y: round(region.y), w: round(region.w), h: round(region.h) };
+    if (rule === "apparent-junction")
+    {
+      // Both free wire ends can report the same contact. Group contacts that
+      // share an entity within tolerance; keep the individual evidence.
+      const tolerance = rules[rule].tolerance;
+      const [edgeId, candidateId] = cells;
+      const existing = cells.flatMap(function(id) { return junctions.get(id) ?? []; }).find(function(hit)
+      {
+        return Math.hypot(hit.region.x - location.x, hit.region.y - location.y) <= tolerance;
+      });
+      const hit = existing ?? { rule, level, cells: [], region: location, basis, ...details, contacts: [] };
+      if (!existing) findings.push(hit);
+      if (basis === "estimate") hit.basis = basis;
+      if (hit.contacts.length < 100)
+      {
+        hit.contacts.push({ edgeId, end: details.end, candidateId, attachedTo: details.attachedTo ?? null });
+      }
+      else hit.truncated = true;
+      for (const id of cells)
+      {
+        if (hit.cells.includes(id)) continue;
+        hit.cells.push(id);
+        const list = junctions.get(id) ?? [];
+        list.push(hit);
+        junctions.set(id, list);
+      }
+      if (config.profile === "manual" && level !== "error")
+      {
+        const simple = hit.cells.length === 2 && hit.contacts.every(function(contact) { return contact.attachedTo == null; });
+        hit.level = simple ? "info" : level;
+      }
+      return;
+    }
     const key = JSON.stringify([rule, cells, location]);
     if (seen.has(key)) return;
     seen.add(key);
@@ -220,7 +268,8 @@ export function checkPage(xml, page, config, previous)
               return pointDistance(p, seg) <= tolerance;
             }))
             {
-              add("apparent-junction", [loose.id, wire.id], bounds(p, p), basis, { end: side });
+              add("apparent-junction", [loose.id, wire.id], bounds(p, p), basis,
+                { end: side, attachedTo: loose.ends[side].port ?? loose.ends[side].cell });
             }
           }
         }
@@ -351,8 +400,13 @@ export function checkPage(xml, page, config, previous)
     if (error !== limit) throw error;
     truncated = true;
   }
+  if (config.profile === "manual")
+  {
+    const rank = { error: 0, warning: 1, info: 2 };
+    findings.sort(function(a, b) { return rank[a.level] - rank[b.level]; });
+  }
   return { page, findings, changes, scene, coverage: { analyzedEdges: scene.edges.length,
-    skippedCells: scene.skipped, truncated } };
+    skippedCells: scene.skipped, excludedLayers: [...excluded], truncated } };
 }
 
 function isOpaque(value)

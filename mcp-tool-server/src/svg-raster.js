@@ -2,8 +2,8 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { SaxesParser } from "saxes";
 import { standalone } from "./runtime.js";
+import { MAX_IMAGE_SIDE } from "./image-viewport.js";
 
-const MAX_PNG_SIDE = 4096;
 const COLOR = /(?:rgba?\([^()]*\)|hsla?\([^()]*\)|#[\da-f]{3,8}|[a-z]+(?:-[a-z]+)*)/.source;
 const LIGHT_DARK = new RegExp(`\\blight-dark\\(\\s*(${COLOR})\\s*,\\s*(${COLOR})\\s*\\)`, "gi");
 const COLOR_FALLBACK = new RegExp(`\\bvar\\(\\s*--[\\w-]+\\s*,\\s*(${COLOR})\\s*\\)`, "gi");
@@ -46,7 +46,27 @@ function escapeXml(value)
   return value.replace(/[&<">]/g, function(character) { return XML_ENTITIES[character]; });
 }
 
-function prepareSvg(svg, { attributes })
+export function svgDimensions({ attributes })
+{
+  const length = function(raw)
+  {
+    const match = /^([+\d.eE-]+)(px|in|cm|mm|pt|pc|q)?$/i.exec((raw ?? "").trim());
+    if (!match) return null;
+    const units = { px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pt: 96 / 72, pc: 16, q: 96 / 101.6 };
+    const n = Number(match[1]) * units[(match[2] ?? "px").toLowerCase()];
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  let width = length(attributes.width), height = length(attributes.height);
+  const box = (attributes.viewBox ?? "").trim().split(/[\s,]+/).map(Number);
+  if (box.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0)
+  {
+    width ??= height ? height * box[2] / box[3] : box[2];
+    height ??= width * box[3] / box[2];
+  }
+  return { width, height };
+}
+
+function prepareSvg(svg, { attributes }, { rasterize = true, sourceSize } = {})
 {
   const rootStyle = attributes.style ?? "";
   const scheme = /(?:^|;)\s*color-scheme\s*:\s*([^;]+)/i.exec(rootStyle)?.[1].trim() ?? attributes["color-scheme"];
@@ -74,17 +94,18 @@ function prepareSvg(svg, { attributes })
     if (depth === 2) rootSwitch = tag.name === "switch";
     // The SVG already carries the actual fallback labels. Omit the editor's
     // separate help link for browsers that lack HTML-in-SVG support.
-    if (depth === 3 && rootSwitch && tag.name === "a" &&
+    if (rasterize && depth === 3 && rootSwitch && tag.name === "a" &&
         SVG_EXPORT_NOTICE.test(tag.attributes["xlink:href"] ?? tag.attributes.href ?? ""))
     {
       noticeDepth = depth;
     }
     if (noticeDepth) return;
     const attrs = [];
-    for (const [name, value] of Object.entries(tag.attributes))
+    const tagAttributes = depth === 1 && sourceSize ? { ...tag.attributes, ...sourceSize, x: 0, y: 0 } : tag.attributes;
+    for (const [name, value] of Object.entries(tagAttributes))
     {
       if (depth === 1 && name === "content") continue; // Editable model metadata is not paint.
-      const resolved = PAINT_ATTRIBUTES.has(name) ? resolveColors(value, dark) : value;
+      const resolved = rasterize && PAINT_ATTRIBUTES.has(name) ? resolveColors(value, dark) : String(value);
       attrs.push(` ${name}="${escapeXml(resolved).replace(/[\r\n\t]/g, function(c) { return "&#" + c.charCodeAt(0) + ";"; })}"`);
     }
     parts.push(`<${tag.name}${attrs.join("")}${tag.isSelfClosing ? "/>" : ">"}`);
@@ -105,19 +126,29 @@ function prepareSvg(svg, { attributes })
   return { svg: parts.join(""), background };
 }
 
-export async function svgToPng(svg, root)
+export function frameSvg(svg, root, sourceSize, region, outputSize, rasterize = false)
 {
-  const prepared = prepareSvg(svg, root);
+  const prepared = prepareSvg(svg, root, { rasterize, sourceSize });
+  const background = rasterize ? prepared.background : null;
+  const { x, y, width, height } = region;
+  const markup = `<svg xmlns="http://www.w3.org/2000/svg" width="${outputSize.width}" height="${outputSize.height}"` +
+    ` viewBox="${x} ${y} ${width} ${height}" preserveAspectRatio="none">${prepared.svg}</svg>`;
+  return { svg: markup, background };
+}
+
+export async function svgToPng(svg, root, frame)
+{
+  const prepared = frame ? frameSvg(svg, root, frame.sourceSize, frame.region, frame.outputSize, true) : prepareSvg(svg, root);
   const { Resvg, font } = await loadRenderer();
-  const options = { font, background: prepared.background };
+  const options = { font, background: frame?.transparent ? undefined : prepared.background };
   let engine = new Resvg(prepared.svg, options);
   try
   {
     const longest = Math.max(engine.width, engine.height);
-    if (longest > MAX_PNG_SIDE)
+    if (longest > MAX_IMAGE_SIDE)
     {
       const resize = engine.width >= engine.height ? "width" : "height";
-      const scaled = new Resvg(prepared.svg, { ...options, fitTo: { mode: resize, value: MAX_PNG_SIDE } });
+      const scaled = new Resvg(prepared.svg, { ...options, fitTo: { mode: resize, value: MAX_IMAGE_SIDE } });
       engine.free();
       engine = scaled;
     }

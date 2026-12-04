@@ -671,17 +671,23 @@ const tools =
   {
     name: "get_diagram_image",
     description:
-      "Return a saved local PNG or SVG directly as MCP image content for visual inspection of labels, spacing and connectors. " +
-      "Accepts ordinary exports and editable .drawio.png or .drawio.svg files up to 8 MiB. " +
-      "If the source is SVG, request format png for multimodal clients that need raster input. Omit format to return the original image.",
-    annotations: { readOnlyHint: true },
+      "Inspect, crop or zoom a local PNG or SVG. The standalone executable can also render a draw.io model to PNG or SVG. " +
+      "Use delivery file with outputPath to save the image or base64 to receive bytes in JSON.",
+    annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema:
     {
       type: "object",
       properties:
       {
-        path: { type: "string", description: "Absolute or project-relative path to the saved PNG or SVG." },
-        format: { type: "string", enum: ["png", "svg"], description: "Requested output. PNG works for SVG and PNG inputs. SVG requires an SVG input." },
+        path: { type: "string", description: "Absolute or project-relative image or diagram path." },
+        format: { type: "string", enum: ["png", "svg"], description: "Output format. Standalone model previews default to PNG." },
+        region: { type: "object", properties: {
+          x: { type: "number" }, y: { type: "number" }, width: { type: "number", exclusiveMinimum: 0 },
+          height: { type: "number", exclusiveMinimum: 0 }, space: { enum: ["page", "image"] },
+        }, required: ["x", "y", "width", "height"] },
+        scale: { type: "number", exclusiveMinimum: 0, description: "Zoom factor for the requested region or full image." },
+        delivery: { enum: ["image", "file", "base64"], description: "Attachment by default. File and base64 are suitable for programmatic use." },
+        outputPath: { type: "string", description: "Destination for file delivery. An existing file is never replaced." },
       },
       required: ["path"],
     },
@@ -781,6 +787,11 @@ const XML_OPTION_VALUES =
 if (standalone != null)
 {
   const setPageTool = tools.find(function(tool) { return tool.name === "set_page"; });
+  const imageTool = tools.find(function(tool) { return tool.name === "get_diagram_image"; });
+  Object.assign(imageTool.inputSchema.properties, {
+    page: { type: "string", description: "Page index as a string, exact page name or page ID for an editable source." },
+    renderer: { enum: ["native", "firefox"], description: "Use the native model preview or the installed headless Firefox with draw.io." },
+  });
   tools.push({
     name: "describe_diagram",
     description: "Read a saved diagram as a structured graph. Returns pages, layers, nested groups, blocks, ports, edges and labels, " +
@@ -794,6 +805,10 @@ if (standalone != null)
       {
         path: { type: "string", description: "Local .drawio, .xml, .drawio.svg or .drawio.png file." },
         page: { type: "string", description: "Optional zero-based index as a string, exact page name or page ID." },
+        region: { ...imageTool.inputSchema.properties.region, description: "Keep figures or route segments intersecting this rectangle." },
+        layers: { type: "array", items: { type: "string" }, description: "Layer IDs or exact names." },
+        visible: { type: "boolean", description: "Filter by visibility." },
+        imageMetadata: { type: "object", description: "Image metadata from get_diagram_image for a matching source snapshot." },
       },
       required: ["path"],
     },
@@ -801,9 +816,9 @@ if (standalone != null)
   tools.push({
     name: "query_diagram",
     description: "Read part of a saved .drawio, .xml or editable .drawio.svg or .drawio.png diagram. " +
-      "Use search with text for matching labels and layer names, get with id for one entity, neighbors with id for connected blocks or ports, " +
+      "Use search to match labels, IDs, kinds or layers, get with id for one entity, neighbors with id for connected blocks, ports or wires, " +
       "or contents with id for a group or layer and its internal and boundary edges. Pick a page when IDs repeat. " +
-      "Set includeVisualCandidates in neighbors to inspect nearby possible connections.",
+      "Set trace visual for conservative geometric traversal of free wires.",
     annotations: { readOnlyHint: true },
     inputSchema: standalone.files.queryDiagramSchema,
   });
@@ -999,7 +1014,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
 
     if (name === "get_diagram_image")
     {
-      return await getDiagramImage(args?.path, args?.format);
+      return await getDiagramImage(args?.path, args?.format, args, standalone?.imageHooks);
     }
 
     if (name === "check_diagram" && files)
@@ -1012,7 +1027,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
 
     if (name === "describe_diagram" && files)
     {
-      const graph = files.describe(args?.path, args?.page);
+      const graph = files.describe(args?.path, args?.page, args);
       return { content: [{ type: "text", text: JSON.stringify(graph) }], structuredContent: graph };
     }
 
