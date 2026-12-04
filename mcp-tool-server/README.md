@@ -77,6 +77,11 @@ the XML source for further edits through MCP.
 PNG files. To use `set_page` on a model from an image, first use
 **Draw.io: Export To…** to save a `.drawio` copy in VS Code.
 
+Use `check_diagram` to inspect wire spacing, label placement and apparent
+connections. Add `.drawio-drc.yaml` to the workspace for automatic reports
+on saves. Use `set_page` with `preserveConnections: true` for edits that
+should keep every signal on its original port. [Rules and YAML configuration](../docs/tool-server-tools.md#check_diagram-standalone-executable)
+
 The executable bundles the references, shape index, local converters, ELK,
 and libavoid. It works offline and keeps browser
 launching off by default. Set `DRAWIO_ICON_SERVICE_URL=https://icons.diagrams.net`

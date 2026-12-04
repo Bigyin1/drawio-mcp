@@ -761,13 +761,36 @@ const XML_OPTION_VALUES =
 
 if (standalone != null)
 {
+  const setPageTool = tools.find(function(tool) { return tool.name === "set_page"; });
+  setPageTool.inputSchema.properties.preserveConnections =
+  {
+    type: "boolean", description: "For cosmetic edits, refuse to write if an edge, endpoint, port or fixed anchor changes.",
+  };
+  setPageTool.description += " Set preserveConnections for layout-only edits. Workspace DRC findings accompany the saved page when enabled.";
+  tools.push({
+    name: "check_diagram",
+    description: "Check readability and wiring in a saved local diagram using .drawio-drc.yaml from the workspace. " +
+      "Returns page IDs, rule levels, cell IDs, bounds, measurements and coverage. " +
+      "Use offset for the next 40 findings per page. Select a page and a zero-based focus index for a highlighted SVG detail.",
+    inputSchema:
+    {
+      type: "object", properties:
+      {
+        path: { type: "string", description: "Local .drawio, .xml, .drawio.svg or .drawio.png file." },
+        page: { type: "string", description: "Page index, name or ID. Omit to inspect all pages." },
+        offset: { type: "integer", minimum: 0 },
+        focus: { type: "integer", minimum: 0 },
+      },
+      required: ["path"],
+    },
+  });
   tools.unshift({
     name: "create_drawio_file",
     description:
       "Create an editable diagram in the local project. Use this tool when the user asks for a diagram file. " +
       "Use a .drawio path or omit the extension. Open it in VS Code Draw.io and use Draw.io: Convert To… for SVG or PNG. " +
       "Accepts draw.io XML, Mermaid flowcharts, ER and sequence diagrams, and draw.io CSV. " +
-      "Use list_pages, get_page and set_page to edit an existing file. Return the resulting path to the user.",
+      "Use list_pages, get_page and set_page to edit an existing file. Returns workspace DRC findings when enabled.",
     inputSchema:
     {
       type: "object",
@@ -850,6 +873,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () =>
   return { tools };
 });
 
+function fileResult(message, pages)
+{
+  const content = [{ type: "text", text: message }];
+  if (!pages) return { content };
+  content.push({ type: "text", text: JSON.stringify({ pages }) });
+  return { content, structuredContent: { pages } };
+}
+
 // Handle tool execution
 server.setRequestHandler(CallToolRequestSchema, async (request) =>
 {
@@ -921,6 +952,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
       };
     }
 
+    if (name === "check_diagram" && files)
+    {
+      const { pages, resource } = files.check(args?.path, args);
+      const content = [{ type: "text", text: JSON.stringify({ pages }) }];
+      if (resource) content.push(resource);
+      return { content, structuredContent: { pages } };
+    }
+
     if (name === "list_pages" || name === "get_page" || name === "set_page")
     {
       const filePath = args?.path;
@@ -987,11 +1026,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
 
       const result = files == null
         ? writePageXml(filePath, page, newContent)
-        : files.setPage(filePath, page, newContent);
+        : files.setPage(filePath, page, newContent, args.preserveConnections === true);
 
-      return {
-        content: [{ type: "text", text: `Updated page ${result.index} ("${result.name}") in ${filePath}.` }],
-      };
+      return fileResult(`Updated page ${result.index} ("${result.name}") in ${filePath}.`, result.drc);
     }
 
     let content;
@@ -1261,10 +1298,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
 
     if (createFile)
     {
-      const path = files.create(args.path, content);
-      return {
-        content: [{ type: "text", text: `Created ${path}.` + (notes.length ? "\n" + notes.join("\n") : "") }],
-      };
+      const { path, drc } = files.create(args.path, content);
+      return fileResult(`Created ${path}.` + (notes.length ? "\n" + notes.join("\n") : ""), drc);
     }
 
     const url = generateDrawioUrl(content, type, { lightbox, dark });
