@@ -9,6 +9,7 @@ on:
       - .github/workflows/build-standalone-tool-server.yml
   push:
     branches: [main]
+    tags: ['v*-bun.*']
     paths:
       - mcp-tool-server/**
       - shared/**
@@ -39,6 +40,13 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/drawio-tools" bun@1.4.5
           echo "$RUNNER_TEMP/drawio-tools/node_modules/.bin" >> "$GITHUB_PATH"
       - run: npm run build:standalone
+      - name: Verify the release version
+        if: github.ref_type == 'tag'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(dist/drawio-mcp-linux-x64 --version)
+          test "$RELEASE_TAG" = "v$version"
       - name: Test the Node tool server
         run: DRAWIO_ELK_URL="$PWD/standalone/.assets/drawio-elk.js" npm test
       - name: Test the standalone binary on glibc 2.17 with networking disabled
@@ -55,3 +63,36 @@ jobs:
             mcp-tool-server/dist/drawio-mcp-linux-x64
             mcp-tool-server/dist/SHA256SUMS
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: linux-x64
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: drawio-mcp-linux-x64
+          path: release
+      - name: Publish the verified Bun build
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$RELEASE_TAG" --verify-tag --prerelease \
+            --title "Draw.io MCP $RELEASE_TAG (Bun)" \
+            --notes-file - drawio-mcp-linux-x64 SHA256SUMS <<'NOTES'
+          Standalone Draw.io MCP server built with Bun 1.4.5 for Linux x86-64.
+          CI tests the executable offline on CentOS 7 userspace with glibc 2.17.
+
+          Run `sha256sum -c SHA256SUMS` to verify the download, then use
+          `chmod +x drawio-mcp-linux-x64` and configure the MCP client to start
+          `drawio-mcp-linux-x64 --workspace /path/to/project` over stdio.
+
+          Includes the local file tools, YAML DRC and `get_diagram_image` for
+          saved PNG and SVG exports.
+          NOTES
