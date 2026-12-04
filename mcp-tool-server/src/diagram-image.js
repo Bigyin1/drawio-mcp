@@ -194,6 +194,18 @@ export async function getDiagramImage(path, format, options = {}, hooks = {})
   const rawModel = source === "xml" || source === "drawio";
   const editable = rawModel || /\.drawio\.(png|svg)$/i.test(path);
   if (!rawModel && source !== "png" && source !== "svg") throw new Error("Pass a diagram or saved PNG or SVG image path.");
+  if (options.includeRoutes !== undefined && typeof options.includeRoutes !== "boolean")
+  {
+    throw new Error("includeRoutes must be a boolean.");
+  }
+  if (options.includeRoutes)
+  {
+    if (options.renderer !== undefined && options.renderer !== "firefox")
+    {
+      throw new Error('includeRoutes requires renderer: "firefox".');
+    }
+    options = { ...options, renderer: "firefox" };
+  }
   const useModel = rawModel || options.renderer !== undefined || options.page !== undefined;
   format ??= useModel ? "png" : source;
   if (format !== "png" && format !== "svg") throw new Error('format must be "png" or "svg"');

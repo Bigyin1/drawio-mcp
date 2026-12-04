@@ -53,6 +53,16 @@ Where the mapping is known, `pageToImage` maps each page coordinate by
 its scale and offset. Pass the metadata as `imageMetadata` in a
 `describe_diagram` image-space query against the same source.
 
+Set `includeRoutes: true` to capture Draw.io's connector points in the
+same render. This selects Firefox. The `routeGeometry.routes` records
+contain an edge ID and its start, bends and end in page coordinates.
+Apply `pageToImage` to locate them in that PNG or SVG crop. Rounded
+corners, curves and line jumps can change the painted stroke around the
+returned points. The route report counts anonymous, unrendered and
+outside-region edges and indicates whether it reached its output limit.
+Pass the metadata to `describe_diagram` or `query_diagram` to use these
+routes on the matching page and file snapshot.
+
 ## `describe_diagram` (standalone executable)
 
 Use `describe_diagram({"path":"docs/pipeline.drawio.svg"})` to read a
@@ -79,9 +89,12 @@ owners. Free text and separate label cells appear in `labels`.
   and endpoint coordinates. `path.waypoints` preserves authored points in
   page coordinates. `path.points` gives a polyline when available.
   `path.basis` is `model`, `estimate` for approximated perimeters or line
-  geometry, `editor` for routing computed by draw.io, or `unresolved` when
-  the model lacks usable geometry. Check the path reason and terminal
-  status. A free terminal can still have an explicit point.
+  geometry, `editor` for routing that needs draw.io, `drawio` for supplied
+  render geometry, or `unresolved` when the model lacks usable geometry.
+  Check the path reason and terminal status. Either endpoint can be
+  `free`, even when Draw.io supplies its rendered point. Use `visibleCellId`
+  to inspect what the renderer drew when a collapsed group hides the
+  saved terminal.
 - A label attached to an edge can include an estimated `position`. Its
   stored relative geometry is available even when the editor computes
   the route. Use `get_page` for the underlying XML and `get_diagram_image`
@@ -126,9 +139,11 @@ pages. An ID shared by several pages requires an explicit page selector.
 
 Each subgraph uses the same page coordinates, colors, hierarchy and route
 fields as `describe_diagram`. The traversal uses saved edge endpoints.
-A block follows its attached ports, and a port starts with its own
-connections. In `neighbors`, `boundaryEdges` records connections whose
-other end cannot be followed as a block, group or port. In `contents`,
+A block follows its attached ports, including child signal labels used
+as terminals. Each port records its owning `blockId` when it has one. A
+port query starts with that port's own connections. Explicit waypoint
+and junction cells are transparent to the block hop limit. In
+`neighbors`, `boundaryEdges` includes arrows with a free end. In `contents`,
 scope follows `parentId` recursively and endpoints determine whether a
 wire crosses the scope, regardless of where the wire is stored. Hidden
 and collapsed contents retain their visibility flags.
@@ -138,7 +153,7 @@ arrays. `truncated` indicates that a limit was reached and IDs can refer
 to records beyond the returned scope. Use `get` to read a referenced
 record. Use `describe_diagram` for shape overlaps.
 
-Set `includeVisualCandidates: true` in `neighbors` when hand-drawn
+Set `includeVisualCandidates: true` in `neighbors` or `get` on an edge when hand-drawn
 connectors may appear attached. The server checks the ends of returned
 edges and scans for other connectors that appear to touch the queried
 subgraph. For example, an arrow can appear among the visual candidates
@@ -146,8 +161,10 @@ when its tip touches the requested block but the model has no target ID.
 
 `visualCandidates.matches` reports the edge ID and end, endpoint
 coordinates, the saved attachment in `attachedTo`, and the candidate ID,
-kind and distance in page units. Candidates use shape bounds, port bounds
-and known wire segments. The tolerance comes from `apparent-junction.tolerance`
+kind and distance in page units. On a free end the report includes
+`candidatePoint` and `reason` so the agent can inspect the contact. Set
+`imageMetadata` from a render with `includeRoutes` to include wire segments
+known only to Draw.io. The tolerance comes from `apparent-junction.tolerance`
 in the workspace YAML and defaults to 2. The response includes up to 100
 candidates, closest first, and a separate `visualCandidates.truncated` flag.
 The graph traversal uses saved connectivity. `unresolvedEndpoints` counts
@@ -159,6 +176,33 @@ Visual tracing reports inferred transitions and ambiguous contacts. Use
 evidence includes the endpoint, candidate ID, contact point and distance.
 Anonymous XML cells receive read-only identities scoped to the source
 snapshot.
+
+## `edit_diagram_edge` (standalone executable)
+
+Edit one saved edge by `edgeId` and an optional `page`. Omit either
+`source` or `target` to preserve it. Set an end to `{ "point": { "x": 80,
+"y": 45 } }` for a free endpoint in page space. To connect it, give
+`cellId` and optionally an existing `portId`, a fixed `anchor` in the
+shape's coordinates, or a `createPort` with a page point and an optional
+ID and name. An endpoint can reference an explicit junction.
+
+```json
+{"path":"docs/pipeline.drawio.svg","page":"0","edgeId":"wire","target":{"cellId":"fifo","createPort":{"point":{"x":320,"y":110},"name":"Data in"}},"waypoints":[{"x":200,"y":95},{"x":200,"y":110}],"preview":{"renderer":"firefox"}}
+```
+
+`waypoints` sets the manual bends in page coordinates and disables
+automatic routing for that arrow. An empty array removes the bends.
+Read the before and after endpoints and bends in the preview response.
+Use `preserveConnections: true` for visual adjustments that should keep
+the saved terminals, ports and anchors.
+
+The default call leaves the file untouched. Repeat with `apply: true`
+and the returned `snapshotId` to save against the same file version.
+Pass `preview: {}` for a cropped PNG, choosing `renderer: "firefox"`
+when exact editor rendering matters. The tool can update `.drawio`
+and `.xml` offline. For editable `.drawio.svg` and `.drawio.png`, applying
+the edit requires Firefox to refresh the image of the selected page and
+embed the full updated document. Other embedded pages remain available.
 
 ## `check_diagram` (standalone executable)
 

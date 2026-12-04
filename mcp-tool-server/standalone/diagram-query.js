@@ -22,8 +22,9 @@ export const queryDiagramSchema =
     offset: { type: "integer", minimum: 0, default: 0, description: "Search offset or nextOffset from the previous result." },
     depth: { type: "integer", minimum: 1, maximum: 5, default: 1, description: "Connection hops for neighbors." },
     direction: { type: "string", enum: ["in", "out", "both"], default: "both", description: "Direction of the saved edges to follow in neighbors." },
-    includeVisualCandidates: { type: "boolean", default: false, description: "Include geometrically plausible alternate connections in neighbors." },
+    includeVisualCandidates: { type: "boolean", default: false, description: "Report nearby shapes, ports and wire segments in neighbors or get on an edge." },
     trace: { type: "string", enum: ["saved", "visual"], default: "saved", description: "In neighbors, follow saved connections or also trace uniquely matched free endpoints." },
+    imageMetadata: { type: "object", description: "Use drawn edge routes from get_diagram_image with includeRoutes on the same file snapshot." },
   },
   required: ["path", "mode"],
 };
@@ -54,12 +55,13 @@ function matchingLabels(page, term)
   {
     return node.kind === "block" && node.visible && node.bounds?.width > 0 && node.bounds.height > 0;
   }).sort(function(a, b) { return a.bounds.width * a.bounds.height - b.bounds.width * b.bounds.height; });
-  for (const label of page.labels)
+  for (const label of [...page.labels, ...page.nodes.filter(function(node) { return node.kind === "port" && node.blockId; })])
   {
     if (!label.label || !normalized(label.label).includes(term)) continue;
-    if (label.parentId !== label.layerId)
+    if (label.blockId || label.parentId !== label.layerId)
     {
-      if (!saved.has(label.parentId)) saved.set(label.parentId, label);
+      const owner = label.blockId ?? label.parentId;
+      if (!saved.has(owner)) saved.set(owner, label);
       continue;
     }
     if (!label.visible || !label.bounds) continue;
@@ -237,7 +239,11 @@ function neighbors(page, scene, records, rootId, options)
   {
     throw new Error("neighbors requires a block, group or port ID, or an edge ID.");
   }
-  if (trace === "visual" || rootSection === "edges")
+  const edgeAttachments = page.edges.some(function(edge)
+  {
+    return [edge.source, edge.target].some(function(end) { return records.get(end.cellId)?.section === "edges"; });
+  });
+  if (trace === "visual" || rootSection === "edges" || edgeAttachments)
   {
     const result = traceDiagram(page, scene, records, rootId, options, MAX_ENTITIES, MAX_CONNECTIONS);
     const selection = { ids: result.nodeIds, edges: [], boundaryEdges: [], truncated: result.limited };
@@ -272,19 +278,20 @@ function neighbors(page, scene, records, rootId, options)
   }
 
   const selection = selectionFor(rootId);
-  const visited = new Set([rootId]);
+  const visited = new Map([[rootId, 0]]);
   const seenEdges = new Set();
   const queue = [{ id: rootId, distance: 0 }];
   walk:
   for (let i = 0; i < queue.length; i++)
   {
     const { id, distance } = queue[i];
-    if (distance === depth) break;
+    if (distance >= depth || distance !== visited.get(id)) continue;
     for (const { edge, next } of incidences.get(id) ?? [])
     {
       // When the seed is a port, a round trip to that port must not open
       // all of its owner's other connections.
-      const neighbor = terminalIds(next).includes(rootId) ? rootId : [next.blockId, next.cellId, next.portId].find(function(candidate)
+      const neighbor = next.status !== "attached" ? undefined :
+        terminalIds(next).includes(rootId) ? rootId : [next.blockId, next.cellId, next.portId].find(function(candidate)
       {
         return records.get(candidate)?.section === "nodes";
       });
@@ -296,10 +303,11 @@ function neighbors(page, scene, records, rootId, options)
         if (!addConnection(selection, connections, edge)) break walk;
         seenEdges.add(edge.id);
       }
-      if (neighbor != null && !visited.has(neighbor) && addEntity(selection, neighbor))
+      const hop = records.get(neighbor)?.entity.junction ? 0 : 1;
+      if (neighbor != null && (visited.get(neighbor) ?? Infinity) > distance + hop && addEntity(selection, neighbor))
       {
-        visited.add(neighbor);
-        queue.push({ id: neighbor, distance: distance + 1 });
+        visited.set(neighbor, distance + hop);
+        queue.push({ id: neighbor, distance: distance + hop });
       }
     }
   }
@@ -340,7 +348,7 @@ function contents(page, records, rootId, kind)
   {
     // A free endpoint inherits the scope of the edge's parent.
     return terminalIds(terminal).some(function(id) { return scope.has(id); }) ||
-      (terminal.cellId == null && scope.has(parentId));
+      (terminal.status === "free" && scope.has(parentId));
   }
 
   for (const edge of page.edges)
@@ -353,7 +361,7 @@ function contents(page, records, rootId, kind)
   return subgraph(page, records, rootId, selection);
 }
 
-export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLERANCE, excludedLayers = [])
+export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLERANCE, excludedLayers = [], routes)
 {
   const { page, mode, id, limit = 20, offset = 0, depth = 1, direction = "both", includeVisualCandidates = false } = options;
   if (page !== undefined && (typeof page !== "string" || !page.trim())) throw new Error("page must be a non-empty string.");
@@ -362,7 +370,8 @@ export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLE
     throw new Error('mode must be "search", "get", "neighbors" or "contents".');
   }
 
-  const pages = readGraphPages(xml, page, { includeOverlaps: false });
+  if (typeof includeVisualCandidates !== "boolean") throw new Error("includeVisualCandidates must be a boolean.");
+  const pages = readGraphPages(xml, page, { includeOverlaps: false, routes });
   if (mode === "search")
   {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("limit must be an integer from 1 to 100.");
@@ -375,11 +384,19 @@ export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLE
   {
     if (!Number.isSafeInteger(depth) || depth < 1 || depth > 5) throw new Error("depth must be an integer from 1 to 5.");
     if (!["in", "out", "both"].includes(direction)) throw new Error('direction must be "in", "out" or "both".');
-    if (typeof includeVisualCandidates !== "boolean") throw new Error("includeVisualCandidates must be a boolean.");
     if (!["saved", "visual"].includes(options.trace ?? "saved")) throw new Error('trace must be "saved" or "visual".');
   }
   const { page: matchedPage, scene, kind, entity } = locate(pages, id);
-  if (mode === "get") return { coordinateSpace: "page", page: pageRef(matchedPage), kind, entity };
+  if (mode === "get")
+  {
+    const result = { coordinateSpace: "page", page: pageRef(matchedPage), kind, entity };
+    if (includeVisualCandidates && kind === "edge")
+    {
+      result.visualCandidates = findVisualConnections(matchedPage, scene, new Set(), new Set([id]), "both",
+        visualTolerance, excludedLayers);
+    }
+    return result;
+  }
 
   const records = new Map();
   for (const section of ["layers", "nodes", "edges", "labels"])

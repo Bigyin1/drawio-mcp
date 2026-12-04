@@ -1,43 +1,100 @@
-import { pointDistance, samePin } from "./drc-model.js";
+import { samePin } from "./drc-model.js";
 
 const MAX_COMPARISONS = 2000000;
 const MAX_MATCHES = 100;
+const knownOutlines = new Set(["rectangle", "ellipse", "rhombus", "group", "swimlane", "image"]);
 
 export function visibleWire(cell)
 {
-  return cell.visible === true && cell.style.strokeColor !== "none" && cell.style.strokeOpacity !== "0";
+  return cell?.visible === true && cell.style.strokeColor !== "none" && cell.style.strokeOpacity !== "0";
 }
 
-export function shapeDistance({ x, y }, { bounds, kind, shape, rotation, unrotatedBounds })
+export function segmentContact(point, { a, b, length })
 {
+  const along = Math.min(length, Math.max(0, ((point.x - a.x) * (b.x - a.x) + (point.y - a.y) * (b.y - a.y)) / length));
+  const candidatePoint = { x: a.x + along * (b.x - a.x) / length, y: a.y + along * (b.y - a.y) / length };
+  return { candidatePoint, along, distance: Math.hypot(point.x - candidatePoint.x, point.y - candidatePoint.y) };
+}
+
+function shapeContact(point, { bounds, kind, shape, rotation, unrotatedBounds })
+{
+  let { x, y } = point;
+  let origin, angle;
   if (unrotatedBounds)
   {
     bounds = unrotatedBounds;
-    const cx = bounds.x + bounds.width / 2, cy = bounds.y + bounds.height / 2;
-    const dx = x - cx, dy = y - cy, angle = -rotation * Math.PI / 180;
-    x = cx + Math.cos(angle) * dx - Math.sin(angle) * dy;
-    y = cy + Math.sin(angle) * dx + Math.cos(angle) * dy;
+    origin = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    angle = rotation * Math.PI / 180;
+    ({ x, y } = rotate(point, origin, -angle));
   }
+  let candidatePoint;
   if (["ellipse", "rhombus"].includes(shape) && bounds.width > 0 && bounds.height > 0)
   {
     const rx = bounds.width / 2, ry = bounds.height / 2;
-    const dx = Math.abs(x - bounds.x - rx), dy = Math.abs(y - bounds.y - ry);
+    const cx = bounds.x + rx, cy = bounds.y + ry;
+    const dx = Math.abs(x - cx), dy = Math.abs(y - cy);
     if (shape === "rhombus")
     {
-      if (kind === "port" && dx / rx + dy / ry <= 1) return 0;
-      return pointDistance({ x: dx, y: dy }, { a: { x: rx, y: 0 }, b: { x: 0, y: ry }, length: Math.hypot(rx, ry) });
+      if (kind === "port" && dx / rx + dy / ry <= 1) return { candidatePoint: point, distance: 0 };
+      const { candidatePoint: quadrant } = segmentContact({ x: dx, y: dy },
+        { a: { x: rx, y: 0 }, b: { x: 0, y: ry }, length: Math.hypot(rx, ry) });
+      candidatePoint = { x: cx + (x < cx ? -1 : 1) * quadrant.x, y: cy + (y < cy ? -1 : 1) * quadrant.y };
     }
-    const radial = Math.hypot(dx / rx, dy / ry);
-    if (kind === "port" && radial <= 1) return 0;
-    if (radial === 0) return Math.min(rx, ry);
-    // Radial projection gives a conservative upper bound on the distance.
-    return Math.hypot(dx, dy) * Math.abs(1 - 1 / radial);
+    else
+    {
+      const radial = Math.hypot(dx / rx, dy / ry);
+      if (kind === "port" && radial <= 1) return { candidatePoint: point, distance: 0 };
+      // Radial projection gives a conservative upper bound on the distance.
+      candidatePoint = radial ? { x: cx + (x - cx) / radial, y: cy + (y - cy) / radial } :
+        rx <= ry ? { x: cx + rx, y: cy } : { x: cx, y: cy + ry };
+    }
   }
-  const right = bounds.x + bounds.width, bottom = bounds.y + bounds.height;
-  const dx = Math.max(bounds.x - x, x - right, 0), dy = Math.max(bounds.y - y, y - bottom, 0);
-  if (dx || dy) return Math.hypot(dx, dy);
-  if (kind === "port") return 0;
-  return Math.min(x - bounds.x, right - x, y - bounds.y, bottom - y);
+  else
+  {
+    const right = bounds.x + bounds.width, bottom = bounds.y + bounds.height;
+    candidatePoint = { x: Math.max(bounds.x, Math.min(right, x)), y: Math.max(bounds.y, Math.min(bottom, y)) };
+    if (kind !== "port" && candidatePoint.x === x && candidatePoint.y === y)
+    {
+      const sides = [x - bounds.x, right - x, y - bounds.y, bottom - y];
+      switch (sides.indexOf(Math.min(...sides)))
+      {
+        case 0: candidatePoint.x = bounds.x; break;
+        case 1: candidatePoint.x = right; break;
+        case 2: candidatePoint.y = bounds.y; break;
+        case 3: candidatePoint.y = bottom; break;
+      }
+    }
+  }
+  if (origin) candidatePoint = rotate(candidatePoint, origin, angle);
+  return { candidatePoint, distance: Math.hypot(candidatePoint.x - point.x, candidatePoint.y - point.y) };
+}
+
+export function shapeCandidate(point, shape)
+{
+  return { candidateId: shape.id, candidateKind: shape.kind, ...shapeContact(point, shape),
+    reason: shape.junction ? "junction" : shape.kind === "port" ? "port" : "shape-outline",
+    ...(shape.blockId ? { candidateBlockId: shape.blockId } : {}),
+    ...(!shape.junction && shape.shape && !knownOutlines.has(shape.shape) ? { geometry: "bounding-box" } : {}) };
+}
+
+function rotate(point, origin, angle)
+{
+  const dx = point.x - origin.x, dy = point.y - origin.y;
+  return { x: origin.x + Math.cos(angle) * dx - Math.sin(angle) * dy,
+    y: origin.y + Math.sin(angle) * dx + Math.cos(angle) * dy };
+}
+
+export function wireSegments(edge, cell)
+{
+  if (edge.path.basis !== "drawio") return cell.route?.segments ?? [];
+  const segments = [];
+  const points = edge.path.points;
+  for (let i = 1; i < points.length; i++)
+  {
+    const a = points[i - 1], b = points[i], length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length > 0) segments.push({ a, b, length });
+  }
+  return segments;
 }
 
 function attachedIds(terminal, cells)
@@ -65,7 +122,7 @@ export function candidateShapes(page, scene)
     const emptyGroup = (style.group === "1" || style.shape === "group") &&
       (style.fillColor ?? "none") === "none" && (style.strokeColor ?? "none") === "none";
     return node.visible === true && node.boundsBasis === "model" && !emptyGroup &&
-      (node.kind === "port" || node.bounds.width > 0 && node.bounds.height > 0) &&
+      (node.junction || node.kind === "port" || node.bounds.width > 0 && node.bounds.height > 0) &&
       (a.connectable ?? style.connectable) !== "0" && style.pointerEvents !== "0";
   });
 }
@@ -82,10 +139,16 @@ export function findVisualConnections(page, scene, nodeIds, edgeIds, direction, 
 {
   const excluded = excludedLayerIds(page, excludeLayers);
   const shapes = candidateShapes(page, scene).filter(function(shape) { return !excluded.has(shape.layerId); });
-  const wires = scene.edges.filter(function(wire) { return visibleWire(wire.cell) && !excluded.has(wire.cell.layerId); });
+  const wires = page.edges.flatMap(function(edge)
+  {
+    const cell = scene.cells.get(edge.id);
+    if (!visibleWire(cell) || excluded.has(edge.layerId)) return [];
+    const segments = wireSegments(edge, cell);
+    return segments.length ? [{ id: edge.id, segments, ends: scene.pins.get(edge.id), path: edge.path }] : [];
+  });
   const nearbyShapes = shapes.filter(function(shape)
   {
-    return nodeIds.has(shape.id) || shape.kind === "port" && nodeIds.has(shape.parentId);
+    return nodeIds.has(shape.id) || nodeIds.has(shape.blockId);
   });
   const nearbyWires = wires.filter(function(wire) { return edgeIds.has(wire.id); });
   const matches = [];
@@ -98,13 +161,13 @@ export function findVisualConnections(page, scene, nodeIds, edgeIds, direction, 
 
   function* candidates(endpoint, candidateShapes, candidateWires)
   {
-    const { edgeId, point, pin, attached } = endpoint;
+    const { edgeId, point, pin, attached, free } = endpoint;
     for (const shape of candidateShapes)
     {
       tick();
       if (attached.has(shape.id)) continue;
-      const distance = shapeDistance(point, shape);
-      if (distance <= tolerance) yield { candidateId: shape.id, candidateKind: shape.kind, distance };
+      const { candidateId, candidateKind, distance, ...evidence } = shapeCandidate(point, shape);
+      if (distance <= tolerance) yield { candidateId, candidateKind, distance, ...(free ? evidence : {}) };
     }
     for (const wire of candidateWires)
     {
@@ -115,14 +178,16 @@ export function findVisualConnections(page, scene, nodeIds, edgeIds, direction, 
         const p = end === "source" ? wire.segments[0].a : wire.segments.at(-1).b;
         return samePin(pin, wire.ends[end]) && Math.hypot(point.x - p.x, point.y - p.y) <= tolerance;
       })) continue;
-      let distance = Infinity;
+      let closest;
       for (const segment of wire.segments)
       {
         tick();
-        distance = Math.min(distance, pointDistance(point, segment));
-        if (distance === 0) break;
+        const contact = segmentContact(point, segment);
+        if (!closest || contact.distance < closest.distance) closest = contact;
+        if (closest.distance === 0) break;
       }
-      if (distance <= tolerance) yield { candidateId: wire.id, candidateKind: "edge", distance };
+      if (closest?.distance <= tolerance) yield { candidateId: wire.id, candidateKind: "edge", distance: closest.distance,
+        ...(free ? { candidatePoint: closest.candidatePoint, reason: "wire-segment", geometryBasis: wire.path.basis } : {}) };
     }
   }
 
@@ -140,7 +205,8 @@ export function findVisualConnections(page, scene, nodeIds, edgeIds, direction, 
         const attachedTo = terminal.portId ?? terminal.cellId;
         const point = terminal.point;
         if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
-            cell.untransformed || cell.edgeRelative || scene.cells.get(attachedTo)?.visible === false)
+            (edge.path.basis !== "drawio" && (cell.untransformed || cell.edgeRelative)) ||
+            scene.cells.get(attachedTo)?.visible === false)
         {
           if (inGraph) unresolvedEndpoints++;
           continue;
@@ -148,6 +214,7 @@ export function findVisualConnections(page, scene, nodeIds, edgeIds, direction, 
         const endpoint =
         {
           edgeId: edge.id, point, pin: scene.pins.get(edge.id)[end], attached: attachedIds(terminal, scene.cells),
+          free: terminal.status === "free",
         };
         // A loose end may touch a queried node even when its wire was absent from the model traversal.
         if (!inGraph && candidates(endpoint, nearbyShapes, nearbyWires).next().done) continue;

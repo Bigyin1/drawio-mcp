@@ -26,6 +26,46 @@ window.loadDiagram = async function(xml)
     height: Math.max(1, Math.ceil(box.y + box.height) - Math.floor(box.y) + 2), space: "page" };
 };
 
+window.diagramRoutes = function(ids, region, maxRoutes, maxPoints)
+{
+  const routes = [];
+  let pointCount = 0, notRendered = 0, outsideRegion = 0, truncated = false;
+  for (const id of ids)
+  {
+    const state = graph.view.getState(graph.model.getCell(id));
+    const box = state?.shape?.boundingBox;
+    const points = state?.absolutePoints;
+    if (!box || !points || points.length < 2 || state.style.strokeColor === "none" ||
+        Number(state.style.strokeOpacity ?? 100) === 0 || Number(state.style.opacity ?? 100) === 0 ||
+        !points.every(function(point) { return point && Number.isFinite(point.x) && Number.isFinite(point.y); }))
+    {
+      notRendered++;
+      continue;
+    }
+    if (box.x > region.x + region.width || region.x > box.x + box.width ||
+        box.y > region.y + region.height || region.y > box.y + box.height)
+    {
+      outsideRegion++;
+      continue;
+    }
+    if (routes.length >= maxRoutes || pointCount + points.length > maxPoints)
+    {
+      truncated = true;
+      continue;
+    }
+    pointCount += points.length;
+    routes.push({
+      id, points: points.map(function({ x, y }) { return { x, y }; }),
+      visibleSourceId: state.getVisibleTerminalState(true)?.cell.id,
+      visibleTargetId: state.getVisibleTerminalState(false)?.cell.id,
+      curved: Number(state.style.curved) === 1 || undefined,
+      rounded: Number(state.style.rounded) === 1 || undefined,
+      jumpStyle: state.style.jumpStyle !== "none" ? state.style.jumpStyle : undefined,
+    });
+  }
+  return JSON.stringify({ coordinateSpace: "page", routes, notRendered, outsideRegion, truncated });
+};
+
 async function inlineImages(svg)
 {
   let omitted = 0;

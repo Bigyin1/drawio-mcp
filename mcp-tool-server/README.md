@@ -79,6 +79,11 @@ the XML source for further edits through MCP.
 PNG files. To use `set_page` on a model from an image, first use
 **Draw.io: Export To…** to save a `.drawio` copy in VS Code.
 
+Use `edit_diagram_edge` for one connector's endpoints, ports and waypoints.
+It can save editable SVG and PNG directly with headless Firefox.
+Use `get_diagram_image` with `includeRoutes: true` to capture the connector
+points computed by Draw.io. [Standalone tool guide](../docs/tool-server-tools.md#edit_diagram_edge-standalone-executable)
+
 Use `check_diagram` to inspect wire spacing, label placement and apparent
 connections. Add `.drawio-drc.yaml` to the workspace for automatic reports
 on saves. Use `set_page` with `preserveConnections: true` for edits that

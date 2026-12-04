@@ -135,6 +135,7 @@ try
   assert.ok(tools.some(function(tool) { return tool.name === "create_drawio_file"; }));
   assert.ok(tools.some(function(tool) { return tool.name === "check_diagram"; }));
   assert.ok(tools.some(function(tool) { return tool.name === "describe_diagram"; }));
+  assert.ok(tools.some(function(tool) { return tool.name === "edit_diagram_edge"; }));
   const query = tools.find(function(tool) { return tool.name === "query_diagram"; });
   assert.equal(query.annotations.readOnlyHint, true);
   assert.deepEqual(query.inputSchema.properties.mode.enum, ["search", "get", "neighbors", "contents"]);
@@ -271,6 +272,23 @@ try
     scale: 2, delivery: "base64",
   }));
   assert.deepEqual([pixels.width, pixels.height], [48, 40]);
+  const editPath = "edge-edit.drawio";
+  writeFileSync(join(workspace, editPath), manualModel);
+  const edgePreview = await client.callTool({ name: "edit_diagram_edge", arguments: {
+    path: editPath, edgeId: "first-part", preserveConnections: true,
+    waypoints: [{ x: 120, y: 35 }, { x: 120, y: 55 }], target: { point: { x: 150, y: 55 } }, preview: {},
+  } });
+  assert.equal(Boolean(edgePreview.isError), false, JSON.stringify(edgePreview.content));
+  assert.equal(edgePreview.content[1].mimeType, "image/png");
+  assert.equal(edgePreview.structuredContent.applied, false);
+  assert.equal(edgePreview.structuredContent.after.target.status, "free");
+  assert.equal(readFileSync(join(workspace, editPath), "utf8"), manualModel);
+  const applied = JSON.parse(await call("edit_diagram_edge", {
+    path: editPath, edgeId: "first-part", apply: true, snapshotId: edgePreview.structuredContent.snapshotId,
+    target: { cellId: "sink", createPort: { point: { x: 230, y: 35 }, id: "wire-port" } },
+  }));
+  assert.equal(applied.after.target.portId, "wire-port");
+  assert.equal(applied.after.target.blockId, "sink");
   if (process.env.DRAWIO_FIREFOX && image == null)
   {
     const accurate = await client.callTool({ name: "get_diagram_image", arguments: {
@@ -288,6 +306,31 @@ try
       if (chunk.type === "IDAT") chunks.push(chunk.data);
     }
     assert.deepEqual([...inflateSync(Buffer.concat(chunks)).subarray(1, 4)], [213, 232, 212]);
+
+    for (const imagePath of ["diagram.drawio.svg", "diagram.drawio.png"])
+    {
+      await call("edit_diagram_edge", {
+        path: imagePath, page: "second", edgeId: "e", apply: true,
+        source: { point: { x: 125, y: 110 } },
+        target: { cellId: "b", createPort: { point: { x: 240, y: 115 }, id: "near-side" } },
+        waypoints: [{ x: 185, y: 110 }, { x: 185, y: 115 }],
+      });
+      assert.match(await call("get_page", { path: imagePath, page: "first" }), /Вход/);
+      const metadata = JSON.parse(await call("get_diagram_image", {
+        path: imagePath, page: "second", includeRoutes: true, delivery: "file", outputPath: imagePath + "-routes.png",
+      }));
+      const route = metadata.routeGeometry.routes.find(function(item) { return item.id === "e"; });
+      assert.deepEqual(route.points, [{ x: 125, y: 110 }, { x: 185, y: 110 }, { x: 185, y: 115 }, { x: 240, y: 115 }]);
+      const rendered = JSON.parse(await call("query_diagram", {
+        path: imagePath, page: "second", mode: "get", id: "e", imageMetadata: metadata,
+      })).entity;
+      assert.equal(rendered.source.status, "free");
+      assert.equal(rendered.source.cellId, null);
+      assert.equal(rendered.target.blockId, "b");
+      assert.equal(rendered.path.basis, "drawio");
+      assert.deepEqual(rendered.path.points, route.points);
+      await call("describe_diagram", { path: imagePath, imageMetadata: { ...metadata, snapshotId: "old" } }, true);
+    }
   }
 
   const configPath = join(workspace, ".drawio-drc.yaml");
@@ -312,7 +355,8 @@ try
     assert.equal(candidates.visualCandidates.tolerance, 4);
     assert.deepEqual(candidates.visualCandidates.matches, [{
       edgeId: "e", end: "target", point: { x: 237, y: 95 }, attachedTo: null,
-      candidateId: "b", candidateKind: "block", distance: 3,
+      candidateId: "b", candidateKind: "block", distance: 3, candidatePoint: { x: 240, y: 95 },
+      reason: "shape-outline",
     }]);
     assert.deepEqual(candidates.edges, []);
     assert.deepEqual(readFileSync(absolute), Buffer.from(image));
