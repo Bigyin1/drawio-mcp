@@ -1,0 +1,124 @@
+name: Build Standalone Tool Server
+
+on:
+  pull_request:
+    paths:
+      - mcp-tool-server/**
+      - shared/**
+      - shape-search/search-index.json
+      - .github/workflows/build-standalone-tool-server.yml
+  push:
+    branches: [main]
+    tags: ['v*-bun.*']
+    paths:
+      - mcp-tool-server/**
+      - shared/**
+      - shape-search/search-index.json
+      - .github/workflows/build-standalone-tool-server.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp-tool-server
+    env:
+      CENTOS_IMAGE: quay.io/centos/centos:7@sha256:e4ca2ed0202e76be184e75fb26d14bf974193579039d5573fb2348664deef76e
+
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: Install build dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm install --prefix "$RUNNER_TEMP/drawio-tools" bun@1.4.5
+          echo "$RUNNER_TEMP/drawio-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: npm run build:standalone
+      - name: Verify the release version
+        if: github.ref_type == 'tag'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(dist/drawio-mcp-linux-x64 --version)
+          test "$RELEASE_TAG" = "v$version"
+      - name: Test the Node tool server
+        run: DRAWIO_ELK_URL="$PWD/standalone/.assets/drawio-elk.js" npm test
+      - name: Package the executable and agent guide
+        run: |
+          tar -czf dist/drawio-mcp-linux-x64.tar.gz \
+            -C "$PWD/dist" drawio-mcp-linux-x64 \
+            -C "$PWD/standalone" drawio_md.md
+      - name: Test the standalone binary on glibc 2.17 with networking disabled
+        run: |
+          unpacked=$(mktemp -d)
+          test "$(tar -tzf dist/drawio-mcp-linux-x64.tar.gz)" = "$(printf '%s\n' drawio-mcp-linux-x64 drawio_md.md)"
+          tar -xzf dist/drawio-mcp-linux-x64.tar.gz -C "$unpacked"
+          test -x "$unpacked/drawio-mcp-linux-x64"
+          cmp standalone/drawio_md.md "$unpacked/drawio_md.md"
+          docker pull --platform=linux/amd64 "$CENTOS_IMAGE"
+          node standalone/smoke.js "$unpacked/drawio-mcp-linux-x64" "$CENTOS_IMAGE"
+      - name: Collect separate license notices
+        run: |
+          {
+            printf '%s\n\n' 'Draw.io MCP (Apache-2.0)' 'Source: the GitHub release source archive.'
+            cat ../LICENSE
+            printf '\n\n%s\n\n' 'libavoid-js 0.5.0-beta.5 (LGPL-2.1-or-later)' \
+              'Source: https://github.com/Aksem/libavoid-js/tree/5062a42fbd82fff562afeebcbb7b1ed45eed8e75'
+            cat vendor/libavoid/LICENSE
+            printf '\n\n%s\n\n' 'Liberation Sans 2.1.5 (OFL-1.1)' \
+              'Source: https://github.com/liberationfonts/liberation-fonts/releases/tag/2.1.5'
+            cat vendor/liberation-sans/LICENSE
+            printf '\n\n%s\n\n' 'resvg-js 2.6.2 (MPL-2.0)' \
+              'Source: https://github.com/thx/resvg-js/tree/v2.6.2'
+            cat vendor/resvg-wasm/LICENSE
+          } > dist/LICENSES.txt
+      - name: Write checksum
+        working-directory: mcp-tool-server/dist
+        run: sha256sum drawio-mcp-linux-x64.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drawio-mcp-linux-x64
+          path: |
+            mcp-tool-server/dist/drawio-mcp-linux-x64.tar.gz
+            mcp-tool-server/dist/SHA256SUMS
+            mcp-tool-server/dist/LICENSES.txt
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: linux-x64
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: drawio-mcp-linux-x64
+          path: release
+      - name: Publish the verified Bun build
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$RELEASE_TAG" --verify-tag --latest \
+            --title "Draw.io MCP $RELEASE_TAG (Bun)" \
+            --notes-file - drawio-mcp-linux-x64.tar.gz SHA256SUMS LICENSES.txt <<'NOTES'
+          Standalone Draw.io MCP server built with Bun 1.4.5 for Linux x86-64.
+          CI tests the executable offline on CentOS 7 userspace with glibc 2.17.
+
+          The archive contains the executable and `drawio_md.md`, the MCP tool
+          guide. Use the attached `SHA256SUMS` to verify the archive.
+          See the separate `LICENSES.txt` for license notices and source links.
+
+          This build includes graph and subgraph queries, visual connection
+          candidates, YAML DRC and PNG previews of saved SVG diagrams.
+          NOTES

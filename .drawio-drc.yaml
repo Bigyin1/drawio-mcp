@@ -1,0 +1,13 @@
+# Distances are in draw.io page units at 100% zoom.
+onSave: true
+rules:
+  wire-clearance: { level: warning, minGap: 8, minRun: 24 }
+  shared-trace: { level: warning, minRun: 24 }
+  label-clearance: { level: warning, minGap: 3 }
+  ambiguous-label: { level: warning, radius: 14, maxDifference: 3 }
+  apparent-junction: { level: warning, tolerance: 2 }
+  wire-through-shape: warning
+  hidden-arrow: warning
+  text-overflow: warning
+  connectivity-change: warning
+ignore: []

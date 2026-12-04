@@ -1,6 +1,6 @@
 {
   "name": "@drawio/mcp",
-  "version": "1.13.1",
+  "version": "1.14.0-bun.3",
   "mcpName": "io.draw/mcp",
   "description": "Official draw.io MCP server for LLMs - Open diagrams in draw.io editor",
   "type": "module",
@@ -14,6 +14,7 @@
     "prestart": "npm run copy-shared",
     "prepack": "npm run copy-shared",
     "postinstall": "node src/postinstall.js",
+    "build:standalone": "bun standalone/build.js",
     "test": "node --test"
   },
   "keywords": [
@@ -44,9 +45,11 @@
   "dependencies": {
     "@hono/node-server": "^1.19.19 || ^2.1.6",
     "@modelcontextprotocol/sdk": "^1.27.1",
+    "@resvg/resvg-wasm": "2.6.2",
     "cross-spawn": "^7.1.2",
     "hono": "^4.13.23",
-    "pako": "^2.1.0"
+    "pako": "^2.1.0",
+    "saxes": "6.0.0"
   },
   "files": [
     "src",

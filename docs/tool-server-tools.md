@@ -2,6 +2,228 @@
 
 Every `open_drawio_*` tool returns the `app.diagrams.net` URL and opens it in the default browser; `DRAWIO_BROWSER=off` only returns it (headless agents, CI, SSH sessions — [#94](https://github.com/jgraph/drawio-mcp/issues/94)). The result ends, like `create_diagram`'s, with a note that the user sees the diagram in draw.io (with `DRAWIO_BROWSER=off`: opens it through the URL) and that a reply of at most two sentences besides the URL will do.
 
+The standalone executable returns the URL by default. Set
+`DRAWIO_BROWSER=on` if it runs on a machine with a browser.
+
+## `create_drawio_file` (standalone executable)
+
+Creates a diagram at a project-relative or absolute path and returns the
+path and any conversion or preview warnings. Pass `path`, `content`, and
+`format` (`xml`, `mermaid`, or `csv`). XML accepts a full `mxfile` or a
+single `mxGraphModel`. The local converters cover Mermaid flowcharts, ER and
+sequence diagrams, and draw.io CSV. The layout and routing options below
+also apply to the converted model.
+
+The tool saves a `.drawio` file and adds the extension if omitted. Creation
+fails if the destination already exists. Open the file in VS Code Draw.io
+and use **Draw.io: Convert To…** for editable SVG or PNG. This converts the
+source file in place, so use a copy to keep the XML file for further MCP edits.
+
+## `get_diagram_image`
+
+Use a saved PNG or SVG, or pass an editable model to the standalone
+executable. A saved image call with only `path` returns the original.
+Raw `.drawio` and `.xml` default to a PNG model preview of the first
+page. Use `page` by index, name or ID, and `format` for PNG or SVG.
+
+```json
+{"path":"docs/pipeline.drawio","page":"0","format":"png","region":{"space":"page","x":80,"y":40,"width":120,"height":80},"scale":3,"delivery":"file","outputPath":"docs/detail.png"}
+```
+
+The region selects a rectangle, and scale sets its zoom. Model renders
+default to page coordinates. Saved images default to image coordinates.
+SVG regions render from vector geometry at the requested scale. PNG
+regions resize the selected pixels. Generated previews are bounded at
+4096 pixels per side. Image attachments and base64 results are limited
+to 8 MiB, and file outputs are limited to 64 MiB.
+
+The standalone `renderer: "native"` is an offline preview from model
+geometry with coverage for approximated and skipped elements. Use
+`renderer: "firefox"` on an editable source to render with the bundled
+draw.io viewer and Firefox. The server looks for `firefox` in `PATH`
+and accepts an override through `DRAWIO_FIREFOX`. The saved SVG-to-PNG path uses the
+SVG's fallback branches for HTML labels.
+
+The default `delivery: "image"` provides an MCP attachment with structured
+metadata. With `delivery: "file"`, pass a new `outputPath` with the image
+extension. With `delivery: "base64"`, read the image from `data`. The file
+and base64 modes provide JSON both as text and in `structuredContent`.
+Metadata includes dimensions, MIME type, size, renderer, and `snapshotId`.
+Where the mapping is known, `pageToImage` maps each page coordinate by
+its scale and offset. Pass the metadata as `imageMetadata` in a
+`describe_diagram` image-space query against the same source.
+
+## `describe_diagram` (standalone executable)
+
+Use `describe_diagram({"path":"docs/pipeline.drawio.svg"})` to read a
+diagram as a JSON graph. It accepts `.drawio`, `.xml`, and editable
+`.drawio.svg` and `.drawio.png` files. Omit `page` for all pages or pass a
+zero-based index as a string, the exact page name or the page ID.
+Use `layers` to select layer IDs or names and `region` to retain cells and
+route segments that intersect a rectangle. Image-space regions use
+verified saved SVG anchors or supplied image metadata. The region
+coverage reports elements with incomplete geometry.
+
+Each page has its index, ID, name, optional page group and paper dimensions,
+plus `layers`, `nodes`, `edges` and `labels`. Hidden layers and collapsed
+groups retain their contents. Cell IDs are scoped to a page. Each record
+keeps its cell ID, parent, layer and visibility when known. Nodes describe
+blocks, groups and ports. Labels on blocks and edges travel with their
+owners. Free text and separate label cells appear in `labels`.
+
+- `bounds` gives a cell's `x`, `y`, `width` and `height` in page units,
+  before zoom. Nested cell coordinates include the parent origin. Relative
+  ports include their offsets. `localGeometry` keeps raw model values
+  separate from computed page-space bounds.
+- Edges give the source and target cell IDs, plus known ports, fixed anchors
+  and endpoint coordinates. `path.waypoints` preserves authored points in
+  page coordinates. `path.points` gives a polyline when available.
+  `path.basis` is `model`, `estimate` for approximated perimeters or line
+  geometry, `editor` for routing computed by draw.io, or `unresolved` when
+  the model lacks usable geometry. Check the path reason and terminal
+  status. A free terminal can still have an explicit point.
+- A label attached to an edge can include an estimated `position`. Its
+  stored relative geometry is available even when the editor computes
+  the route. Use `get_page` for the underlying XML and `get_diagram_image`
+  for the saved rendering.
+- `colors` reports explicit fill, stroke, text, gradient, label background
+  and label border colors. It preserves values such as `none` and `inherit`.
+  The page includes its explicit `backgroundColor`. Inspect the saved image
+  for theme colors and per-span HTML text colors.
+- `zOrder` is the page-wide model order for figures and separate label
+  cells. Higher values are closer to the front. It follows the layer order
+  and the sequence of figures inside each group.
+- `overlaps` lists intersecting visible shapes on each page. Each entry gives
+  `topId`, `bottomId`, the shared `region` in page coordinates and
+  `bottomFraction` from 0 to 1. The fraction measures the intersection
+  of rectangular bounds, including the enclosing bounds of rotated shapes.
+  When available, `topFillOpacity` gives the upper shape's fill opacity
+  from 0 to 1. Use the saved image to confirm obscured pixels for transparent
+  fills and irregular outlines. `overlapCoverage` lists unresolved cells
+  and indicates whether the scan stopped at its comparison or output limit.
+
+## `query_diagram` (standalone executable)
+
+Use this tool to read one entity or a connected part of a saved diagram.
+Pass `path`, `mode` and an optional `page` using the same formats and page
+selector as `describe_diagram`. When `page` is omitted, search scans all
+pages. An ID shared by several pages requires an explicit page selector.
+
+| Mode | Additional arguments | Response |
+|---|---|---|
+| `search` | One or more of `text`, `id`, `kind`, `layer` | Label, ID, kind and layer lookup. Use `kind: "block"` to find unnamed blocks. Matches include page, ID and kind. Continue with `nextOffset`. |
+| `get` | `id` | The full record for a block, group, port, layer, edge or label. |
+| `neighbors` | `id`, optional `direction`, `depth`, `trace` and `includeVisualCandidates` | Connections from a block, group, port or wire. Defaults to `both` directions and one hop. Use `trace: "visual"` to follow unambiguous contacts on loose wires. |
+| `contents` | `id` | A group or layer, its nested contents, internal `edges` and `boundaryEdges` that cross its scope. |
+
+```json
+{"path":"docs/pipeline.drawio.svg","mode":"search","text":"АЛУ"}
+```
+
+```json
+{"path":"docs/pipeline.drawio.svg","page":"0","mode":"neighbors","id":"alu","direction":"in","depth":2}
+```
+
+Each subgraph uses the same page coordinates, colors, hierarchy and route
+fields as `describe_diagram`. The traversal uses saved edge endpoints.
+A block follows its attached ports, and a port starts with its own
+connections. In `neighbors`, `boundaryEdges` records connections whose
+other end cannot be followed as a block, group or port. In `contents`,
+scope follows `parentId` recursively and endpoints determine whether a
+wire crosses the scope, regardless of where the wire is stored. Hidden
+and collapsed contents retain their visibility flags.
+
+Subgraphs return up to 100 entity records and 200 edges across both edge
+arrays. `truncated` indicates that a limit was reached and IDs can refer
+to records beyond the returned scope. Use `get` to read a referenced
+record. Use `describe_diagram` for shape overlaps.
+
+Set `includeVisualCandidates: true` in `neighbors` when hand-drawn
+connectors may appear attached. The server checks the ends of returned
+edges and scans for other connectors that appear to touch the queried
+subgraph. For example, an arrow can appear among the visual candidates
+when its tip touches the requested block but the model has no target ID.
+
+`visualCandidates.matches` reports the edge ID and end, endpoint
+coordinates, the saved attachment in `attachedTo`, and the candidate ID,
+kind and distance in page units. Candidates use shape bounds, port bounds
+and known wire segments. The tolerance comes from `apparent-junction.tolerance`
+in the workspace YAML and defaults to 2. The response includes up to 100
+candidates, closest first, and a separate `visualCandidates.truncated` flag.
+The graph traversal uses saved connectivity. `unresolvedEndpoints` counts
+the visible ends of returned edges with unavailable geometry. Inspect the
+saved image for such ends and to check candidate connections.
+
+Visual tracing reports inferred transitions and ambiguous contacts. Use
+`both` to trace a detached wire with no arrowhead. Inferred transition
+evidence includes the endpoint, candidate ID, contact point and distance.
+Anonymous XML cells receive read-only identities scoped to the source
+snapshot.
+
+## `check_diagram` (standalone executable)
+
+Run `check_diagram({path, page?})` on a saved `.drawio`, `.xml`, editable
+`.drawio.svg` or editable `.drawio.png`. The server checks the embedded model
+offline. The page selector accepts the same index, name or ID as `get_page`.
+Omitting it checks each page independently.
+
+Copy [the YAML rules](../.drawio-drc.yaml) to `.drawio-drc.yaml` in the
+directory selected by `--workspace` (the working directory by default).
+The server reads the YAML on each call. A minimal project configuration is
+
+```yaml
+onSave: true
+profile: manual
+excludeLayers: [Background]
+rules:
+  wire-clearance: { level: error, minGap: 8, minRun: 24 }
+  ambiguous-label: { level: warning, radius: 14, maxDifference: 3 }
+ignore:
+  - rule: shared-trace
+    page: pipeline
+    cells: [bus-a, bus-b]
+```
+
+Distances use page units at 100% zoom. Each rule accepts `off`, `info`,
+`warning` or `error` as a scalar or as its `level`. The default profile
+is `strict`. The `manual` profile treats a clear loose-wire join as
+informational and leaves competing contacts visible. An exception matches a finding
+containing all its listed cell IDs and, optionally, the specified page ID.
+Quote numeric cell IDs. Missing settings inherit the built-in defaults.
+
+| Rule | What the agent can inspect |
+|---|---|
+| `wire-clearance` | Gap between stroke boundaries and length of a parallel run. Defaults to a gap of 8 and a run of 24. |
+| `shared-trace` | Coincident runs of at least 24 units. A common fixed port can share a trunk up to its first fork. |
+| `label-clearance` | A wire passes within 3 units of the estimated text bounds, including detached text. |
+| `ambiguous-label` | A second wire competes with the label's owner, or a detached label has two nearby candidates. Reports both IDs and distances. |
+| `apparent-junction` | A line ends on an unrelated wire, a loose end touches a shape, or the end coincides with another candidate port. |
+| `wire-through-shape` | A segment passes through the interior bounds of an unrelated block. |
+| `hidden-arrow` | An arrow tip is covered by a later opaque block or label, or coincides with another arrow at a different port. |
+| `text-overflow` | The estimated text extends beyond a box with clipping enabled. |
+| `connectivity-change` | Saving an edited page adds or removes an edge, or changes its terminal, port or fixed anchor. |
+
+Each finding includes a rule, level, cell IDs, a page-space region when
+available, and its basis (`model` or `estimate`). For example, a parallel run
+can report `gap: 4.3` and `run: 53`. Use `page: "0", focus: 0` for a
+highlighted schematic SVG of the first finding. The resource uses model
+coordinates. The report includes up to 40 findings per page per call. Pass
+`offset: 40` for the next group. Focus uses the index in the full page report.
+
+Headless measurements use explicit routes, estimated glyph widths and shape
+bounds. Fonts, HTML wrapping, curved edges and editor-generated routes can
+change the rendered image. Inspect `coverage.skippedCells` for unsupported
+geometry and `coverage.truncated` for a page that reached the comparison or
+finding budget. Review estimated findings in the Draw.io editor.
+
+With a project configuration, `create_drawio_file` and `set_page` include
+the report after saving. Set `onSave: false` for manual checks only.
+Without a configuration, manual checks use the built-in rules. Levels
+control the reported severity. For cosmetic edits pass
+`preserveConnections: true` to `set_page` to reject a connectivity change
+before writing, including when a rule is suppressed or automatic reports
+are disabled.
+
 ## `open_drawio_xml`
 
 Opens the draw.io editor with XML content.
@@ -70,7 +292,12 @@ Page-level access to a local multi-page `.drawio` file, so a large file doesn't 
 - **`get_page`**: `{ path: string, page: string }` (`page` is a zero-based index, exact page name, or page id) → raw `mxGraphModel` XML for that page
 - **`set_page`**: `{ path: string, page: string, content: string }` → replaces that page's content with new `mxGraphModel` XML (a single `<mxGraphModel>` element, no `<diagram>` tags), leaving all other pages untouched
 
-These are the only tools that read/write local files by path; paths must end in `.drawio` or `.xml`. Diagrams saved to Google Drive, OneDrive, Dropbox, GitHub or GitLab are out of reach: the server can't read them, and a draw.io link only opens a new diagram, never a stored file. The tool server README documents editing them through _Edit Diagram_ in the open draw.io tab ([#94](https://github.com/jgraph/drawio-mcp/issues/94)).
+Paths must end in `.drawio` or `.xml`. The standalone executable also
+supports `.drawio.svg` and `.drawio.png` for `list_pages` and `get_page`.
+Use **Draw.io: Export To…** in VS Code to save a `.drawio` copy of an editable
+image for `set_page`. For diagrams in cloud storage,
+the tool server README documents editing through _Edit Diagram_ in the
+open draw.io tab. [Issue #94](https://github.com/jgraph/drawio-mcp/issues/94)
 
 **Use case**: Call `list_pages` first on any large multi-page file to find the page you need by name/index/id, then `get_page`/`set_page` to work on just that page instead of the whole file.
 

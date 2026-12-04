@@ -39,6 +39,65 @@ npm install
 npm start
 ```
 
+### Standalone executable for headless Linux
+
+The **Build Standalone Tool Server** workflow produces `drawio-mcp-linux-x64` for
+Linux x86-64 with SSE4.2 and glibc 2.17 or newer. Release builds ship as
+`drawio-mcp-linux-x64.tar.gz` with the executable and an
+[agent tool guide](standalone/drawio_md.md). Verify the archive with `sha256sum -c SHA256SUMS`
+and extract it on the remote host. The MCP client runs the executable over stdio.
+Use the client's working directory for project-relative paths or pass
+`--workspace /srv/project` to choose the project explicitly.
+
+For example, if VS Code is the MCP client, put this in the remote project's
+`.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "drawio": {
+      "type": "stdio",
+      "command": "/home/me/bin/drawio-mcp-linux-x64",
+      "args": ["--workspace", "${workspaceFolder}"]
+    }
+  }
+}
+```
+
+In a separate MCP client running on the server, use the same executable and
+arguments in its stdio configuration. VS Code Remote SSH can then open the
+files independently in [Draw.io Integration](https://marketplace.visualstudio.com/items?itemName=hediet.vscode-drawio).
+The SSH connection itself follows the [VS Code Server requirements](https://code.visualstudio.com/docs/remote/linux).
+
+Ask the agent to create `docs/architecture.drawio` and open the file in
+Draw.io Integration. Choose **Draw.io: Convert To…** to save an editable
+`.drawio.svg` or `.drawio.png`. Use that command on a copy if you want to keep
+the XML source for further edits through MCP.
+
+`create_drawio_file` adds `.drawio` to a path without an extension.
+`list_pages` and `get_page` also read models embedded in editable SVG and
+PNG files. To use `set_page` on a model from an image, first use
+**Draw.io: Export To…** to save a `.drawio` copy in VS Code.
+
+Use `check_diagram` to inspect wire spacing, label placement and apparent
+connections. Add `.drawio-drc.yaml` to the workspace for automatic reports
+on saves. Use `set_page` with `preserveConnections: true` for edits that
+should keep every signal on its original port. [Rules and YAML configuration](../docs/tool-server-tools.md#check_diagram-standalone-executable)
+
+The executable bundles the references, shape index, local converters, ELK,
+and libavoid. It works offline and keeps browser
+launching off by default. Set `DRAWIO_ICON_SERVICE_URL=https://icons.diagrams.net`
+to enable online logo search.
+
+To build from a checkout, install Bun 1.4.5 on the **build** machine and run
+these commands from `mcp-tool-server`. The output is
+`dist/drawio-mcp-linux-x64`.
+
+```bash
+npm ci --ignore-scripts
+npm run build:standalone
+```
+
 ## Configuration
 
 ### Claude Desktop
@@ -196,6 +255,14 @@ Every `open_drawio_*` call opens the diagram in your default browser and returns
 ```
 
 ## Tools
+
+### `get_diagram_image`
+
+Return a saved PNG or SVG directly to a multimodal MCP client. For example,
+`{"path":"docs/diagram.drawio.svg","format":"png"}` rasterizes a saved SVG
+offline. Omit `format` to receive the original bytes.
+The Node.js server and the standalone executable both support ordinary and
+editable exports up to 8 MiB.
 
 ### `open_drawio_xml`
 
