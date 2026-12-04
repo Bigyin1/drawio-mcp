@@ -19,6 +19,66 @@ fails if the destination already exists. Open the file in VS Code Draw.io
 and use **Draw.io: Convert To…** for editable SVG or PNG. This converts the
 source file in place, so use a copy to keep the XML file for further MCP edits.
 
+## `check_diagram` (standalone executable)
+
+Run `check_diagram({path, page?})` on a saved `.drawio`, `.xml`, editable
+`.drawio.svg` or editable `.drawio.png`. The server checks the embedded model
+offline. The page selector accepts the same index, name or ID as `get_page`.
+Omitting it checks each page independently.
+
+Copy [the YAML rules](../.drawio-drc.yaml) to `.drawio-drc.yaml` in the
+directory selected by `--workspace` (the working directory by default).
+The server reads the YAML on each call. A minimal project configuration is
+
+```yaml
+onSave: true
+rules:
+  wire-clearance: { level: error, minGap: 8, minRun: 24 }
+  ambiguous-label: { level: warning, radius: 14, maxDifference: 3 }
+ignore:
+  - rule: shared-trace
+    page: pipeline
+    cells: [bus-a, bus-b]
+```
+
+Distances use page units at 100% zoom. Each rule accepts `off`, `warning` or
+`error` as a scalar or as its `level`. An exception matches a finding
+containing all its listed cell IDs and, optionally, the specified page ID.
+Quote numeric cell IDs. Missing settings inherit the built-in defaults.
+
+| Rule | What the agent can inspect |
+|---|---|
+| `wire-clearance` | Gap between stroke boundaries and length of a parallel run. Defaults to a gap of 8 and a run of 24. |
+| `shared-trace` | Coincident runs of at least 24 units. A common fixed port can share a trunk up to its first fork. |
+| `label-clearance` | A wire passes within 3 units of the estimated text bounds, including detached text. |
+| `ambiguous-label` | A second wire competes with the label's owner, or a detached label has two nearby candidates. Reports both IDs and distances. |
+| `apparent-junction` | A line ends on an unrelated wire, a loose end touches a shape, or the end coincides with another candidate port. |
+| `wire-through-shape` | A segment passes through the interior bounds of an unrelated block. |
+| `hidden-arrow` | An arrow tip is covered by a later opaque block or label, or coincides with another arrow at a different port. |
+| `text-overflow` | The estimated text extends beyond a box with clipping enabled. |
+| `connectivity-change` | Saving an edited page adds or removes an edge, or changes its terminal, port or fixed anchor. |
+
+Each finding includes a rule, level, cell IDs, a page-space region when
+available, and its basis (`model` or `estimate`). For example, a parallel run
+can report `gap: 4.3` and `run: 53`. Use `page: "0", focus: 0` for a
+highlighted schematic SVG of the first finding. The resource uses model
+coordinates. The report includes up to 40 findings per page per call. Pass
+`offset: 40` for the next group. Focus uses the index in the full page report.
+
+Headless measurements use explicit routes, estimated glyph widths and shape
+bounds. Fonts, HTML wrapping, curved edges and editor-generated routes can
+change the rendered image. Inspect `coverage.skippedCells` for unsupported
+geometry and `coverage.truncated` for a page that reached the comparison or
+finding budget. Review estimated findings in the Draw.io editor.
+
+With a project configuration, `create_drawio_file` and `set_page` include
+the report after saving. Set `onSave: false` for manual checks only.
+Without a configuration, manual checks use the built-in rules. Levels
+control the reported severity. For cosmetic edits pass
+`preserveConnections: true` to `set_page` to reject a connectivity change
+before writing, including when a rule is suppressed or automatic reports
+are disabled.
+
 ## `open_drawio_xml`
 
 Opens the draw.io editor with XML content.

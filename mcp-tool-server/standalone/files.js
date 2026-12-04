@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { closeSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { SaxesParser } from "saxes";
-import { assertPagePath, getPageXml, replacePageXml } from "../src/pages.js";
+import { assertPagePath, decompressDiagram, findPage, getPageXml, parseDiagrams, replacePageXml } from "../src/pages.js";
 import { readPngDiagram } from "./png.js";
+import { workspaceConfig } from "./drc-config.js";
+import { checkPage, focusSvg } from "./drc.js";
 
 const MAX_XML_LENGTH = 64 * 1024 * 1024;
 
@@ -125,6 +127,45 @@ export function getPage(path, page)
   return getPageXml(read(path), page);
 }
 
+function pageReport(checked, offset)
+{
+  return { ...checked.page, coverage: checked.coverage, count: checked.findings.length,
+    offset, findings: checked.findings.slice(offset, offset + 40) };
+}
+
+function inspectPages(xml, config, options = {})
+{
+  const { page, offset = 0, focus } = options;
+  for (const n of [offset, focus])
+  {
+    if (n !== undefined && (!Number.isSafeInteger(n) || n < 0)) throw new Error("offset and focus must be nonnegative integers");
+  }
+  if (focus !== undefined && page == null) throw new Error("Select a page to focus a finding");
+  const diagrams = parseDiagrams(xml);
+  const selected = page == null ? diagrams : [findPage(diagrams, page)];
+  const pages = [];
+  let resource;
+  for (const diagram of selected)
+  {
+    const meta = { index: diagram.index, id: diagram.attrs.id ?? null, name: diagram.attrs.name ?? null };
+    const checked = checkPage(decompressDiagram(diagram.body), meta, config);
+    pages.push(pageReport(checked, offset));
+    if (focus !== undefined)
+    {
+      if (focus >= checked.findings.length) throw new Error("Finding index out of range");
+      resource = { type: "resource", resource: { uri: `drawio-drc://focus/${meta.index}/${focus}.svg`,
+        mimeType: "image/svg+xml", text: focusSvg(checked.scene, checked.findings[focus]) } };
+    }
+  }
+  return { pages, resource };
+}
+
+export function check(path, options)
+{
+  assertPath(path);
+  return inspectPages(read(path), workspaceConfig(), options);
+}
+
 export function create(path, content)
 {
   if (typeof path !== "string" || path.trim() === "" || /[\\/]$/.test(path))
@@ -140,6 +181,8 @@ export function create(path, content)
 
   const target = resolve(path);
   const xml = asMxfile(content);
+  const config = workspaceConfig();
+  const drc = config.onSave ? inspectPages(xml, config).pages : null;
   mkdirSync(dirname(target), { recursive: true });
 
   try
@@ -152,10 +195,10 @@ export function create(path, content)
     throw error;
   }
 
-  return relative(process.cwd(), target) || target;
+  return { path: relative(process.cwd(), target) || target, drc };
 }
 
-export function setPage(path, page, content)
+export function setPage(path, page, content, preserveConnections = false)
 {
   if (imageFormat(path) != null)
   {
@@ -169,7 +212,19 @@ export function setPage(path, page, content)
 
   const target = realpathSync(path);
   const original = readFileSync(target);
-  const { text, ...result } = replacePageXml(asMxfile(original.toString("utf8")), page, content.trim());
+  const oldXml = asMxfile(original.toString("utf8"));
+  const { text, ...result } = replacePageXml(oldXml, page, content.trim());
+  const config = workspaceConfig();
+  if (config.onSave || preserveConnections)
+  {
+    const { xml, ...meta } = getPageXml(oldXml, page);
+    const checked = checkPage(content, meta, config, xml);
+    if (preserveConnections && checked.changes.length)
+    {
+      throw new Error("Page not written. Connectivity changed: " + JSON.stringify(checked.changes.slice(0, 40)));
+    }
+    result.drc = [pageReport(checked, 0)];
+  }
   writeAtomic(target, text, original);
   return result;
 }

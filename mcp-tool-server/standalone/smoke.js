@@ -94,6 +94,7 @@ try
   await client.connect(transport);
   const { tools } = await client.listTools();
   assert.ok(tools.some(function(tool) { return tool.name === "create_drawio_file"; }));
+  assert.ok(tools.some(function(tool) { return tool.name === "check_diagram"; }));
   assert.ok(tools.every(function(tool) { return tool.description.length <= 2048; }));
   for (const format of ["xml", "mermaid"])
   {
@@ -121,6 +122,9 @@ try
     const pages = JSON.parse(await call("list_pages", { path: imagePath }));
     assert.deepEqual(pages.map(function(page) { return page.id; }), ["first", "second"]);
     assert.equal(await call("get_page", { path: imagePath, page: "second" }), second);
+    const report = JSON.parse(await call("check_diagram", { path: imagePath, page: "second" }));
+    assert.equal(report.pages[0].index, 1);
+    assert.equal(report.pages[0].coverage.analyzedEdges, 1);
     assert.match(await call("set_page", { path: imagePath, page: "0", content: technical }, true), /Export To/);
     assert.deepEqual(readFileSync(absolute), Buffer.from(image));
   }
@@ -128,6 +132,35 @@ try
   const legacyData = Buffer.concat([Buffer.from("mxGraphModel\0\0"), deflate(encodeURIComponent(technical))]);
   writeFileSync(join(workspace, "legacy.drawio.png"), pngWithMetadata("zTXt", legacyData));
   assert.equal(await call("get_page", { path: "legacy.drawio.png", page: "0" }), technical);
+
+  const configPath = join(workspace, ".drawio-drc.yaml");
+  writeFileSync(configPath, "onSave: true\nrules:\n  wire-through-shape: error\n");
+  const withObstacle = multi.replace("shape=table;startSize=24;container=1;", "fillColor=#ffffff;");
+  const created = await create("checks", withObstacle);
+  const savedReports = JSON.parse(created.slice(created.indexOf("\n") + 1)).pages;
+  assert.equal(savedReports.length, 2);
+  const focused = await client.callTool({ name: "check_diagram", arguments: { path: "checks.drawio", page: "first", focus: 0 } });
+  assert.ok(focused.structuredContent.pages[0].findings.some(function(f)
+  {
+    return f.rule === "wire-through-shape" && f.level === "error" && f.cells.includes("o");
+  }));
+  assert.match(focused.content[1].resource.text, /<svg/);
+  const baseline = readFileSync(join(workspace, "checks.drawio"));
+  const change = technical.replace('target="b"', 'target="o"');
+  assert.match(await call("set_page", { path: "checks.drawio", page: "first", content: change, preserveConnections: true }, true), /Connectivity changed/);
+  assert.deepEqual(readFileSync(join(workspace, "checks.drawio")), baseline);
+  const cosmetic = await call("set_page", { path: "checks.drawio", page: "first", content: technical.replace("Вход", "Ввод"), preserveConnections: true });
+  assert.match(cosmetic, /"findings"/);
+  const updated = await call("set_page", { path: "checks.drawio", page: "first", content: change });
+  assert.match(updated, /"connectivity-change"/);
+  writeFileSync(configPath, "onSave: false\nrules:\n  wire-through-shape: off\n");
+  assert.doesNotMatch(await create("silent", multi), /"findings"/);
+  const manual = JSON.parse(await call("check_diagram", { path: "silent.drawio" }));
+  assert.ok(manual.pages.every(function(p) { return p.findings.every(function(f) { return f.rule !== "wire-through-shape"; }); }));
+  writeFileSync(configPath, "rules: [\n");
+  assert.match(await call("create_drawio_file", { path: "bad-config", format: "xml", content: technical }, true), /\.drawio-drc\.yaml/);
+  assert.throws(function() { readFileSync(join(workspace, "bad-config.drawio")); }, { code: "ENOENT" });
+  rmSync(configPath);
 
   await create("flow.drawio", "flowchart LR\n A[Начало] --> B[Конец]", { format: "mermaid", postLayout: "elk" });
   const flow = await call("get_page", { path: "flow.drawio", page: "0" });
