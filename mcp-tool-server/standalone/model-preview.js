@@ -57,7 +57,8 @@ function vertex(node, style, coverage)
   const cx = x + width / 2, cy = y + height / 2;
   let shape = "";
   const group = node.shape === "group";
-  if (node.kind !== "label" && !(group && !node.colors?.fill && !node.colors?.stroke))
+  const textOnly = node.kind === "label" || style.text === "1" || style.shape === "text" || style.edgeLabel === "1";
+  if (!textOnly && !(group && !node.colors?.fill && !node.colors?.stroke))
   {
     const attrs = ' fill="' + paint(node.colors?.fill, group ? "none" : "#ffffff") + '" fill-opacity="' + opacity(style.fillOpacity) +
       '" stroke="' + paint(node.colors?.stroke, group ? "none" : "#222222") + '" stroke-opacity="' + opacity(style.strokeOpacity) +

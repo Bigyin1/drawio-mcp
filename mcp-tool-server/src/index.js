@@ -791,6 +791,7 @@ if (standalone != null)
   Object.assign(imageTool.inputSchema.properties, {
     page: { type: "string", description: "Page index as a string, exact page name or page ID for an editable source." },
     renderer: { enum: ["native", "firefox"], description: "Use the native model preview or the installed headless Firefox with draw.io." },
+    includeRoutes: { type: "boolean", description: "Return Draw.io route points in page coordinates, aligned with pageToImage. Uses Firefox." },
   });
   tools.push({
     name: "describe_diagram",
@@ -808,7 +809,7 @@ if (standalone != null)
         region: { ...imageTool.inputSchema.properties.region, description: "Keep figures or route segments intersecting this rectangle." },
         layers: { type: "array", items: { type: "string" }, description: "Layer IDs or exact names." },
         visible: { type: "boolean", description: "Filter by visibility." },
-        imageMetadata: { type: "object", description: "Image metadata from get_diagram_image for a matching source snapshot." },
+        imageMetadata: { type: "object", description: "Image mapping and optional drawn routes from get_diagram_image for the same file snapshot." },
       },
       required: ["path"],
     },
@@ -821,6 +822,15 @@ if (standalone != null)
       "Set trace visual for conservative geometric traversal of free wires.",
     annotations: { readOnlyHint: true },
     inputSchema: standalone.files.queryDiagramSchema,
+  });
+  tools.push({
+    name: "edit_diagram_edge",
+    description:
+      "Edit an existing connector by cell ID. Set either endpoint to a block or port, create a port, place a free endpoint " +
+      "or set manual bends. Coordinates use page space. Omit an endpoint to keep it. Returns before and after plus an " +
+      "optional cropped PNG preview. Defaults to preview without writing. Set apply to save. Editable SVG and PNG saves " +
+      "re-render the selected page with Firefox and embed the updated document.",
+    inputSchema: standalone.files.edgeEditSchema,
   });
   setPageTool.inputSchema.properties.preserveConnections =
   {
@@ -1035,6 +1045,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
     {
       const result = files.query(args?.path, args);
       return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+    }
+
+    if (name === "edit_diagram_edge" && files)
+    {
+      const { result, attachment } = await files.editEdge(args?.path, args, standalone.imageHooks);
+      const content = [{ type: "text", text: JSON.stringify(result) }];
+      if (attachment) content.push(attachment);
+      return { content, structuredContent: result };
     }
 
     if (name === "list_pages" || name === "get_page" || name === "set_page")

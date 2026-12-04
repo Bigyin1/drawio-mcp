@@ -3,6 +3,16 @@ import crc32 from "pako/lib/zlib/crc32.js";
 
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
+export function encodePngChunk(type, data)
+{
+  const chunk = Buffer.alloc(data.length + 12);
+  chunk.writeUInt32BE(data.length);
+  chunk.write(type, 4, 4, "ascii");
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(0, chunk, data.length + 4, 4) >>> 0, chunk.length - 4);
+  return chunk;
+}
+
 export function* pngChunks(png)
 {
   if (!png.subarray(0, 8).equals(SIGNATURE) || png.toString("ascii", 12, 16) !== "IHDR")

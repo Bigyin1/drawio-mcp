@@ -6,6 +6,8 @@ import { decompressDiagram, findPage } from "../src/pages.js";
 import { viewport } from "../src/image-viewport.js";
 import { pageDiagrams } from "./diagram-graph.js";
 import { read } from "./files.js";
+import { readScene } from "./drc-model.js";
+import { MAX_RENDERED_POINTS, MAX_RENDERED_ROUTES } from "./rendered-routes.js";
 import browserScript from "./firefox-page.js" with { type: "text" };
 
 const TIMEOUT = 30000;
@@ -181,6 +183,15 @@ export function firefoxRenderer(archivePath)
       const region = options.region ?? bounds;
       const { width, height } = viewport(region, options.scale ?? 1, !options.region && options.scale == null);
       const scale = options.scale ?? (options.region ? 1 : Math.min(1, width / region.width, height / region.height));
+      let routeGeometry;
+      if (options.includeRoutes)
+      {
+        const scene = readScene(xml, { allCells: true });
+        const ids = [...scene.pins.keys()].filter(function(id) { return !scene.cells.get(id).syntheticId; });
+        const args = [ids, region, MAX_RENDERED_ROUTES, MAX_RENDERED_POINTS].map(function(value) { return JSON.stringify(value); });
+        routeGeometry = JSON.parse(await evaluate(command, context, "diagramRoutes(" + args.join(",") + ")"));
+        routeGeometry.anonymous = scene.pins.size - ids.length;
+      }
       const params = [region, scale, width, height, format].map(function(value) { return JSON.stringify(value); });
       const { svg, pageToImage, coverage } = JSON.parse(await evaluate(command, context, "exportDiagram(" + params.join(",") + ")"));
       let bytes;
@@ -198,7 +209,8 @@ export function firefoxRenderer(archivePath)
       }
       return { bytes, mimeType: format === "svg" ? "image/svg+xml" : "image/png", width, height, region, pageToImage,
         page: { index, id: attrs.id ?? null, name: attrs.name ?? null }, renderer: "firefox",
-        mappingBasis: "drawio", coverage: { ...coverage, browserVersion: session.capabilities.browserVersion } };
+        mappingBasis: "drawio", coverage: { ...coverage, browserVersion: session.capabilities.browserVersion },
+        ...(routeGeometry ? { routeGeometry } : {}) };
     }
     finally
     {

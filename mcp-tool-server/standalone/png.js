@@ -1,8 +1,18 @@
-import { inflateSync } from "node:zlib";
-import { pngChunks } from "../src/png-chunks.js";
+import { deflateSync, inflateSync } from "node:zlib";
+import { encodePngChunk, pngChunks } from "../src/png-chunks.js";
 
 const MAX_METADATA = 64 * 1024 * 1024;
 const DIAGRAM_KEYS = ["mxfile", "mxGraphModel"];
+
+export function embedPngDiagram(png, xml)
+{
+  const { end } = pngChunks(png).next().value;
+  const text = Buffer.from(encodeURIComponent(xml));
+  if (text.length > MAX_METADATA) throw new Error("PNG diagram metadata is too large");
+  const data = Buffer.concat([Buffer.from("mxfile\0\0"), deflateSync(text)]);
+  const chunk = encodePngChunk("zTXt", data);
+  return Buffer.concat([png.subarray(0, end), chunk, png.subarray(end)]);
+}
 
 export function readPngDiagram(png)
 {

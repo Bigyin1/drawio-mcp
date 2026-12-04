@@ -119,6 +119,11 @@ jobs:
           guide. Use the attached `SHA256SUMS` to verify the archive.
           See the separate `LICENSES.txt` for license notices and source links.
 
-          This build includes graph and subgraph queries, visual connection
-          candidates, YAML DRC and PNG previews of saved SVG diagrams.
+          Read connector geometry from Draw.io with Firefox and match it to
+          zoomed PNG crops. Edit a single edge by ID, preserving or changing
+          its attachments, ports and manual bends. Query port owners, explicit
+          junctions and candidate contacts for free-ended arrows.
+
+          The agent guide explains how to review a connection using the saved
+          graph, PNG crops and the surrounding project context before editing it.
           NOTES

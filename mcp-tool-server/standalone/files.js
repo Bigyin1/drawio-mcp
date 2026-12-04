@@ -3,14 +3,18 @@ import { closeSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, r
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { inspectXml } from "../src/inspect-xml.js";
 import { assertPagePath, decompressDiagram, findPage, getPageXml, parseDiagrams, replacePageXml } from "../src/pages.js";
-import { readPngDiagram } from "./png.js";
+import { readPngDiagram, embedPngDiagram } from "./png.js";
 import { workspaceConfig } from "./drc-config.js";
-import { checkPage, focusSvg } from "./drc.js";
+import { changedConnections, checkPage, focusSvg } from "./drc.js";
 import { describeGraph, readGraphPages } from "./diagram-graph.js";
 import { filterGraphPage, savedSvgViewport, validateRegion } from "./diagram-region.js";
 import { queryDiagramSchema, queryGraph } from "./diagram-query.js";
+import { renderedRoutes } from "./rendered-routes.js";
+import { edgeEditSchema, editEdgeModel } from "./edge-edit.js";
+import { escapeXml } from "../../shared/semantic/xml-writer.js";
+import { validateViewportOptions } from "../src/image-viewport.js";
 
-export { queryDiagramSchema };
+export { edgeEditSchema, queryDiagramSchema };
 
 function imageFormat(path)
 {
@@ -100,6 +104,16 @@ export function getPage(path, page)
   return getPageXml(read(path), page);
 }
 
+function snapshot(bytes, imageMetadata)
+{
+  const id = createHash("sha256").update(bytes).digest("hex");
+  if (imageMetadata !== undefined && imageMetadata?.snapshotId !== id)
+  {
+    throw new Error("Image metadata belongs to a different file snapshot. Request a fresh image.");
+  }
+  return id;
+}
+
 export function describe(path, page, options = {})
 {
   assertPath(path);
@@ -107,13 +121,9 @@ export function describe(path, page, options = {})
   const xml = read(path, bytes);
   const region = validateRegion(options.region);
   const { imageMetadata } = options;
-  const snapshotId = createHash("sha256").update(bytes).digest("hex");
-  if (imageMetadata !== undefined && imageMetadata?.snapshotId !== snapshotId)
-  {
-    throw new Error("Image metadata belongs to a different file snapshot. Request a fresh image.");
-  }
+  const snapshotId = snapshot(bytes, imageMetadata);
   let viewport = imageMetadata ? { page: imageMetadata.page, pageToImage: imageMetadata.pageToImage, basis: "image-metadata" } : null;
-  const graph = describeGraph(xml, page);
+  const graph = describeGraph(xml, page, { routes: renderedRoutes(imageMetadata) });
   if (!imageMetadata && imageFormat(path) === "svg")
   {
     // A saved SVG pictures one page of a possibly multi-page document. Checking
@@ -137,10 +147,12 @@ export function describe(path, page, options = {})
 export function query(path, options)
 {
   assertPath(path);
-  const xml = read(path);
-  const config = options.mode === "neighbors" && (options.trace === "visual" || options.includeVisualCandidates === true)
+  const bytes = readFileSync(path);
+  const { imageMetadata } = options;
+  if (imageMetadata !== undefined) snapshot(bytes, imageMetadata);
+  const config = options.trace === "visual" || options.includeVisualCandidates === true
     ? workspaceConfig() : undefined;
-  return queryGraph(xml, options, config?.rules["apparent-junction"].tolerance, config?.excludeLayers);
+  return queryGraph(read(path, bytes), options, config?.rules["apparent-junction"].tolerance, config?.excludeLayers, renderedRoutes(imageMetadata));
 }
 
 function pageReport(checked, offset)
@@ -243,4 +255,108 @@ export function setPage(path, page, content, preserveConnections = false)
   }
   writeAtomic(target, text, original);
   return result;
+}
+
+function routeRegion(page, edge)
+{
+  const points = [edge.source.point, edge.target.point, ...(edge.path.points ?? edge.path.waypoints ?? [])];
+  for (const end of [edge.source, edge.target])
+  {
+    const box = page.nodes.find(function(node) { return node.id === (end.portId ?? end.cellId); })?.bounds;
+    if (box) points.push(box, { x: box.x + box.width, y: box.y + box.height });
+  }
+  const valid = points.filter(Boolean);
+  if (!valid.length) return;
+  const xs = valid.map(function(p) { return p.x; }), ys = valid.map(function(p) { return p.y; });
+  const x = Math.min(...xs) - 24, y = Math.min(...ys) - 24;
+  return { x, y, width: Math.max(...xs) - x + 24, height: Math.max(...ys) - y + 24, space: "page" };
+}
+
+function edgeState(edge)
+{
+  return { source: edge.source, target: edge.target, waypoints: edge.path.waypoints, routing: edge.routing };
+}
+
+export async function editEdge(path, options, imageHooks = {})
+{
+  assertPath(path);
+  const { edgeId, page = "0", snapshotId, apply = false, preserveConnections = false, preview } = options;
+  if (typeof page !== "string" || !page.trim()) throw new Error("page must be a non-empty string.");
+  if (typeof apply !== "boolean" || typeof preserveConnections !== "boolean")
+  {
+    throw new Error("apply and preserveConnections must be booleans.");
+  }
+  if (snapshotId !== undefined && typeof snapshotId !== "string") throw new Error("snapshotId must be a string.");
+  if (preview !== undefined && (!preview || typeof preview !== "object" || Array.isArray(preview) ||
+      !["native", "firefox"].includes(preview.renderer ?? "native")))
+  {
+    throw new Error("preview requires an object with an optional native or firefox renderer.");
+  }
+  const destination = realpathSync(path);
+  const original = readFileSync(destination);
+  const sourceSnapshotId = snapshot(original);
+  if (snapshotId !== undefined && snapshotId !== sourceSnapshotId)
+  {
+    throw new Error("The file changed since the preview. Read the updated diagram and retry.");
+  }
+  const oldXml = read(path, original);
+  const { page: before, scene } = readGraphPages(oldXml, page, { includeOverlaps: false }).next().value;
+  const originalPage = getPageXml(oldXml, String(before.index)).xml;
+  const { xml, createdPorts } = editEdgeModel(originalPage, options, scene);
+  const { text } = replacePageXml(oldXml, String(before.index), xml);
+  const { page: after, scene: edited } = readGraphPages(text, String(before.index), { includeOverlaps: false }).next().value;
+  const connectivityChanges = changedConnections(scene.pins, edited.pins);
+  if (preserveConnections && connectivityChanges.length)
+  {
+    throw new Error("Edit changes a saved terminal, port or anchor. Clear preserveConnections to reconnect it.");
+  }
+  const oldEdge = before.edges.find(function(edge) { return edge.id === edgeId; });
+  const newEdge = after.edges.find(function(edge) { return edge.id === edgeId; });
+  const meta = { index: before.index, id: before.id, name: before.name };
+  const result = { edgeId, page: meta, coordinateSpace: "page", snapshotId: sourceSnapshotId, applied: false,
+    before: edgeState(oldEdge), after: edgeState(newEdge), connectivityChanged: connectivityChanges.length > 0, createdPorts };
+  const model = Buffer.from(text);
+  const pageOptions = { page: String(before.index) };
+  let attachment;
+  if (preview)
+  {
+    const renderer = preview.renderer === "firefox" ? imageHooks.renderDiagram : imageHooks.renderModelPreview;
+    if (!renderer) throw new Error("Preview renderer unavailable.");
+    const region = preview.region === undefined ? routeRegion(after, newEdge) : validateRegion({ ...preview.region, space: "page" });
+    const scale = preview.scale !== undefined ? preview.scale :
+      (region ? Math.min(1, 1200 / Math.max(region.width, region.height)) : undefined);
+    validateViewportOptions({ region, scale });
+    const { bytes, ...metadata } = await renderer("preview.drawio", "png", { ...pageOptions, region, scale }, model);
+    if (bytes.length > 8 * 1024 * 1024) throw new Error("Preview exceeds 8 MiB. Select a smaller region or scale.");
+    result.preview = metadata;
+    attachment = { type: "image", mimeType: "image/png", data: bytes.toString("base64") };
+  }
+  if (apply && xml !== originalPage)
+  {
+    const format = imageFormat(path);
+    let data = model;
+    if (format)
+    {
+      if (!imageHooks.renderDiagram) throw new Error("Saving an editable image requires the Firefox renderer.");
+      const { bytes, coverage } = await imageHooks.renderDiagram("preview.drawio", format, pageOptions, model);
+      if (coverage?.omittedImages) throw new Error("Firefox omitted linked images. Embed those images before saving the diagram as an editable image.");
+      data = format === "png" ? embedPngDiagram(bytes, text) : embedSvgDiagram(bytes, text);
+      if (data.length > 64 * 1024 * 1024) throw new Error("The edited image exceeds 64 MiB.");
+    }
+    const config = workspaceConfig();
+    if (config.onSave) result.drc = [pageReport(checkPage(xml, meta, config, originalPage), 0)];
+    writeAtomic(destination, data, original);
+    result.applied = true;
+    result.snapshotId = snapshot(data);
+  }
+  return { result, attachment };
+}
+
+function embedSvgDiagram(bytes, xml)
+{
+  // Attribute whitespace must round-trip through the editor's XML parser.
+  const content = escapeXml(xml).replace(/\r/g, "&#13;").replace(/\t/g, "&#9;");
+  const svg = bytes.toString("utf8").replace(/^<svg(?=\s|>)/, function() { return '<svg content="' + content + '"'; });
+  if (!svg.startsWith("<svg content=")) throw new Error("Firefox did not return an SVG document.");
+  return Buffer.from(svg);
 }

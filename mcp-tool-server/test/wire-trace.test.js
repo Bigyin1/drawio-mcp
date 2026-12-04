@@ -69,6 +69,48 @@ test("wire seeds distinguish saved, inferred, and ambiguous contacts including T
   assert.deepEqual(query(bound, { id: "e", trace: "saved", direction: "in" }).nodes.map(function(n) { return n.id; }), ["a"]);
 });
 
+test("saved neighbors follow label ports and explicit junctions within one block hop", function()
+{
+  const label = box("out", 10, 4, "A").replace('vertex="1"', 'vertex="1" style="text;" value="Output"');
+  const joint = box("joint", 42, 0).replace('vertex="1"', 'vertex="1" style="shape=waypoint;"');
+  const cells = box("A", 0, 0) + label + joint + box("B", 80, 0) +
+    wire("l", [20,10], [50,10], { source: "out", target: "joint" }) +
+    wire("r", [50,10], [80,10], { source: "joint", target: "B" });
+  for (const trace of ["saved", "visual"])
+  {
+    const graph = query(cells, { trace, direction: "out" });
+    assert.ok(graph.nodes.some(function(node) { return node.id === "B"; }));
+    const [edge] = graph.edges;
+    assert.equal(edge.source.cellId, "out");
+    assert.equal(edge.source.portId, "out");
+    assert.equal(edge.source.blockId, "A");
+    assert.equal(graph.nodes.find(function(node) { return node.id === "out"; }).blockId, "A");
+  }
+});
+
+test("opt-in candidates give the contact without binding a pointing arrow", function()
+{
+  const cells = box("A", 0, 0) + box("B", 80, 0) +
+    wire("pointer", [20,10], [79,10], { source: "A" });
+  const result = query(cells, { mode: "get", id: "pointer", includeVisualCandidates: true });
+  assert.equal(result.entity.target.status, "free");
+  assert.deepEqual(result.visualCandidates.matches, [{ edgeId: "pointer", end: "target", point: { x: 79, y: 10 },
+    attachedTo: null, candidateId: "B", candidateKind: "block", distance: 1,
+    candidatePoint: { x: 80, y: 10 }, reason: "shape-outline" }]);
+  assert.equal(query(cells, { trace: "saved" }).boundaryEdges[0].target.cellId, null);
+});
+
+test("saved attachments to a wire continue through the trunk in the requested direction", function()
+{
+  const cells = box("A", 0, -30) + box("B", 80, 0) + box("C", -80, 0) +
+    wire("branch", [20,-20], [20,10], { source: "A", target: "trunk" }) +
+    wire("trunk", [-60,10], [80,10], { source: "C", target: "B" });
+  const graph = query(cells, { trace: "saved", direction: "out" });
+  assert.deepEqual(graph.nodes.map(function(node) { return node.id; }), ["A", "B"]);
+  assert.deepEqual(graph.edges.map(function(edge) { return edge.id; }), ["branch", "trunk"]);
+  assert.ok(graph.trace.transitions.every(function(step) { return step.basis === "saved"; }));
+});
+
 test("manual connectors without XML IDs can be found, queried and traced alongside saved attachments", function()
 {
   const cells = box("A", 0, 0) + box("B", 80, 0) + wire("anon", [20,10], [50,10], { source: "A" }).replace(' id="anon"', '') +

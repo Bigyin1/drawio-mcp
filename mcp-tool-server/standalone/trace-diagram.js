@@ -1,10 +1,8 @@
-import { pointDistance } from "./drc-model.js";
-import { candidateShapes, excludedLayerIds, shapeDistance, visibleWire } from "./visual-connections.js";
+import { candidateShapes, excludedLayerIds, segmentContact, shapeCandidate, visibleWire, wireSegments } from "./visual-connections.js";
 
 const ends = ["source", "target"];
 const MAX_COMPARISONS = 2000000;
 const MAX_CANDIDATES = 100;
-const knownOutlines = new Set(["rectangle", "ellipse", "rhombus", "group", "swimlane", "image"]);
 
 function append(map, id, value)
 {
@@ -28,6 +26,26 @@ function usablePoint(point)
   return point && Number.isFinite(point.x) && Number.isFinite(point.y);
 }
 
+function savedOffset(point, edge, scene)
+{
+  if (!usablePoint(point) || !["model", "drawio"].includes(edge.path.basis) || edge.path.curved ||
+      edge.path.rounded || edge.path.jumpStyle) return;
+  let distance = 0.25, position, offset = 0;
+  for (const segment of wireSegments(edge, scene.cells.get(edge.id)))
+  {
+    const contact = segmentContact(point, segment);
+    const along = offset + contact.along;
+    if (contact.distance < distance)
+    {
+      distance = contact.distance;
+      position = along;
+    }
+    else if (contact.distance === distance && along !== position) position = undefined;
+    offset += segment.length;
+  }
+  return position;
+}
+
 // Each inferred contact starts at a loose endpoint. Two segments that
 // merely cross in their interiors never offer an endpoint to this scan.
 function visualEnds(page, scene, tolerance, excludedLayers)
@@ -37,8 +55,9 @@ function visualEnds(page, scene, tolerance, excludedLayers)
   const wires = page.edges.filter(function(edge)
   {
     const cell = scene.cells.get(edge.id);
-    return visibleWire(cell) && !cell.edgeRelative && !cell.untransformed && !excluded.has(edge.layerId);
+    return visibleWire(cell) && (edge.path.basis === "drawio" || !cell.edgeRelative && !cell.untransformed) && !excluded.has(edge.layerId);
   });
+  const segments = new Map(wires.map(function(edge) { return [edge.id, wireSegments(edge, scene.cells.get(edge.id))]; }));
   const results = new Map();
   let comparisons = 0, truncated = false;
   scan:
@@ -52,12 +71,8 @@ function visualEnds(page, scene, tolerance, excludedLayers)
       for (const shape of shapes)
       {
         if (++comparisons > MAX_COMPARISONS) break scan;
-        const distance = shapeDistance(point, shape);
-        if (distance <= tolerance)
-        {
-          candidates.push({ candidateId: shape.id, candidateKind: shape.kind, distance,
-            ...(shape.shape && !knownOutlines.has(shape.shape) ? { geometry: "bounding-box" } : {}) });
-        }
+        const candidate = shapeCandidate(point, shape);
+        if (candidate.distance <= tolerance) candidates.push(candidate);
       }
       for (const peer of wires)
       {
@@ -71,27 +86,32 @@ function visualEnds(page, scene, tolerance, excludedLayers)
           const distance = pointGap(point, other);
           if (distance > tolerance) continue;
           atEnd = true;
-          candidates.push({ candidateId: peer.id, candidateKind: "edge", candidateEnd, distance });
+          candidates.push({ candidateId: peer.id, candidateKind: "edge", candidateEnd, distance,
+            candidatePoint: other, reason: "wire-end" });
         }
         if (atEnd) continue;
-        let distance = Infinity, candidateOffset = null, offset = 0;
-        for (const segment of scene.cells.get(peer.id).route?.segments ?? [])
+        let distance = Infinity, candidateOffset = null, candidatePoint, offset = 0;
+        for (const segment of segments.get(peer.id))
         {
           if (++comparisons > MAX_COMPARISONS) break scan;
-          const gap = pointDistance(point, segment);
-          if (gap <= distance)
+          const hit = segmentContact(point, segment);
+          if (hit.distance <= distance)
           {
-            const { a, b, length } = segment;
-            const along = ((point.x - a.x) * (b.x - a.x) + (point.y - a.y) * (b.y - a.y)) / length;
-            const position = offset + Math.max(0, Math.min(length, along));
-            if (gap < distance) candidateOffset = position;
+            const position = offset + hit.along;
+            if (hit.distance < distance)
+            {
+              candidateOffset = position;
+              candidatePoint = hit.candidatePoint;
+            }
             else if (position !== candidateOffset) candidateOffset = null;
-            distance = gap;
+            distance = hit.distance;
           }
           offset += segment.length;
         }
-        if (distance <= tolerance) candidates.push({ candidateId: peer.id, candidateKind: "edge", candidateEnd: "segment", candidateOffset, distance,
-          ...(peer.path.basis !== "model" ? { geometry: "estimated-route" } : {}) });
+        if (distance <= tolerance) candidates.push({ candidateId: peer.id, candidateKind: "edge", candidateEnd: "segment",
+          candidateOffset, distance, candidatePoint, reason: "wire-segment",
+          ...(!["model", "drawio"].includes(peer.path.basis) || peer.path.curved || peer.path.rounded || peer.path.jumpStyle
+            ? { geometry: "estimated-route" } : {}) });
       }
       if (candidates.length === 0) continue;
       candidates.sort(function(a, b) { return a.distance - b.distance; });
@@ -116,7 +136,7 @@ export function traceDiagram(page, scene, records, rootId, options, maxNodes, ma
   {
     append(map, id, value);
     const record = records.get(id)?.entity;
-    if (record?.kind === "port" && records.get(record.parentId)?.section === "nodes") append(map, record.parentId, value);
+    if (record?.kind === "port" && records.get(record.blockId)?.section === "nodes") append(map, record.blockId, value);
   }
   function link(row)
   {
@@ -129,15 +149,18 @@ export function traceDiagram(page, scene, records, rootId, options, maxNodes, ma
     for (const end of ends)
     {
       const terminal = edge[end];
+      if (terminal.status !== "attached") continue;
       const id = [terminal.portId, terminal.cellId, terminal.blockId].find(function(item)
       {
         const section = records.get(item)?.section;
         return section === "nodes" || section === "edges";
       });
       if (id == null) continue;
-      const candidateKind = records.get(id).entity.kind ?? "edge";
+      const { entity: candidate } = records.get(id);
+      const candidateKind = candidate.kind ?? "edge";
       link({ edgeId: edge.id, end, candidateId: id, candidateKind,
-        ...(candidateKind === "edge" ? { candidateEnd: "segment" } : {}), basis: "saved", point: terminal.point });
+        ...(candidateKind === "edge" ? { candidateEnd: "segment", candidateOffset: savedOffset(terminal.point, candidate, scene) } : {}),
+        basis: "saved", point: terminal.point });
     }
   }
   if (visual)
@@ -234,13 +257,15 @@ export function traceDiagram(page, scene, records, rootId, options, maxNodes, ma
         if (row.candidateOffset > offset && !travel(entity, "target", false)) continue;
       }
       const nextWire = records.get(next).section === "edges";
-      if (!enqueue(next, nextEnd, distance + Number(nextWire), nextEnd === "segment" ? row.candidateOffset : undefined)) continue;
+      const savedWireJoin = wire && nextWire && row.basis === "saved";
+      const hop = Number(nextWire && !savedWireJoin && (!entity.junction || distance === 0));
+      if (!enqueue(next, nextEnd, distance + hop, nextEnd === "segment" ? row.candidateOffset : undefined)) continue;
       const peer = records.get(next).entity;
       // Entering a block via one of its ports exposes that block's other
       // connections. A round trip to a port seed keeps the original scope.
-      if (!nextWire && peer.kind === "port" && next !== rootId && records.get(peer.parentId)?.section === "nodes")
+      if (!nextWire && peer.kind === "port" && next !== rootId && records.get(peer.blockId)?.section === "nodes")
       {
-        enqueue(peer.parentId, undefined, distance);
+        enqueue(peer.blockId, undefined, distance);
       }
       if (!used.has(row))
       {
