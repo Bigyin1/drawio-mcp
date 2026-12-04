@@ -210,7 +210,7 @@ function describeOverlaps(nodes, cells)
   return { overlaps, overlapCoverage: { skippedCells, truncated: false } };
 }
 
-function pageGraph(diagram)
+function pageGraph(diagram, includeOverlaps)
 {
   const { index, attrs, body } = diagram;
   const scene = readScene(decompressDiagram(body), { allCells: true });
@@ -246,10 +246,10 @@ function pageGraph(diagram)
     { width: Number(settings.pageWidth), height: Number(settings.pageHeight), scale: Number(settings.pageScale ?? 1) } : undefined;
   return { index, id: attrs.id ?? null, name: attrs.name ?? null, group: attrs.group, size,
     backgroundPageId: settings.backgroundPage, backgroundColor: settings.background, layers, nodes, edges, labels,
-    ...describeOverlaps(nodes, cells) };
+    ...(includeOverlaps ? describeOverlaps(nodes, cells) : {}) };
 }
 
-export function describeGraph(xml, page)
+export function* readGraphPages(xml, page, { includeOverlaps = true } = {})
 {
   const diagrams = parseDiagrams(xml);
   const decoded = diagrams.map(function(diagram)
@@ -261,5 +261,10 @@ export function describeGraph(xml, page)
     return { ...diagram, attrs };
   });
   const selected = page == null ? decoded : [findPage(decoded, page)];
-  return { coordinateSpace: "page", pages: selected.map(pageGraph) };
+  for (const diagram of selected) yield pageGraph(diagram, includeOverlaps);
+}
+
+export function describeGraph(xml, page)
+{
+  return { coordinateSpace: "page", pages: Array.from(readGraphPages(xml, page)) };
 }

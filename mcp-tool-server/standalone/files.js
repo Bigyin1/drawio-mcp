@@ -7,6 +7,9 @@ import { readPngDiagram } from "./png.js";
 import { workspaceConfig } from "./drc-config.js";
 import { checkPage, focusSvg } from "./drc.js";
 import { describeGraph } from "./diagram-graph.js";
+import { queryDiagramSchema, queryGraph } from "./diagram-query.js";
+
+export { queryDiagramSchema };
 
 function imageFormat(path)
 {
@@ -101,6 +104,12 @@ export function describe(path, page)
 {
   assertPath(path);
   return describeGraph(read(path), page);
+}
+
+export function query(path, options)
+{
+  assertPath(path);
+  return queryGraph(read(path), options);
 }
 
 function pageReport(checked, offset)

@@ -81,6 +81,42 @@ owners. Free text and separate label cells appear in `labels`.
   fills and irregular outlines. `overlapCoverage` lists unresolved cells
   and indicates whether the scan stopped at its comparison or output limit.
 
+## `query_diagram` (standalone executable)
+
+Use this tool to read one entity or a connected part of a saved diagram.
+Pass `path`, `mode` and an optional `page` using the same formats and page
+selector as `describe_diagram`. When `page` is omitted, search scans all
+pages. An ID shared by several pages requires an explicit page selector.
+
+| Mode | Additional arguments | Response |
+|---|---|---|
+| `search` | `text`, optional `limit` and `offset` | Case-insensitive label and layer name matches with page, ID, kind and a short label. Defaults to 20 results and accepts up to 100. Pass `nextOffset` back as `offset` until it is `null`. |
+| `get` | `id` | The full record for a block, group, port, layer, edge or label. |
+| `neighbors` | `id`, optional `direction` and `depth` | Edges reachable from a block, group or port and the connected entities. Defaults to `both` directions and one hop. Use `in` to follow sources or `out` to follow targets, up to five hops. |
+| `contents` | `id` | A group or layer, its nested contents, internal `edges` and `boundaryEdges` that cross its scope. |
+
+```json
+{"path":"docs/pipeline.drawio.svg","mode":"search","text":"АЛУ"}
+```
+
+```json
+{"path":"docs/pipeline.drawio.svg","page":"0","mode":"neighbors","id":"alu","direction":"in","depth":2}
+```
+
+Each subgraph uses the same page coordinates, colors, hierarchy and route
+fields as `describe_diagram`. The traversal uses saved edge endpoints.
+A block follows its attached ports, and a port starts with its own
+connections. In `neighbors`, `boundaryEdges` records connections whose
+other end cannot be followed as a block, group or port. In `contents`,
+scope follows `parentId` recursively and endpoints determine whether a
+wire crosses the scope, regardless of where the wire is stored. Hidden
+and collapsed contents retain their visibility flags.
+
+Subgraphs return up to 100 entity records and 200 edges across both edge
+arrays. `truncated` indicates that a limit was reached and IDs can refer
+to records beyond the returned scope. Use `get` to read a referenced
+record. Use `describe_diagram` for shape overlaps.
+
 ## `check_diagram` (standalone executable)
 
 Run `check_diagram({path, page?})` on a saved `.drawio`, `.xml`, editable

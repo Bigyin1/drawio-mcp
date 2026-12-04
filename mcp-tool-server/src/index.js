@@ -784,8 +784,9 @@ if (standalone != null)
   tools.push({
     name: "describe_diagram",
     description: "Read a saved diagram as a structured graph. Returns pages, layers, nested groups, blocks, ports, edges and labels, " +
-      "with cell IDs, page coordinates, explicit colors, drawing order and shape overlaps. Includes hidden layers. Use get_page " +
-      "for exact XML. Omit page for all pages. Supports .drawio, .xml and editable .drawio.svg and .drawio.png.",
+      "with cell IDs, page coordinates, explicit colors, drawing order and shape overlaps. Includes hidden layers. " +
+      "Use query_diagram for individual entities or subgraphs and get_page for exact XML. Omit page for all pages. " +
+      "Supports .drawio, .xml and editable .drawio.svg and .drawio.png.",
     annotations: { readOnlyHint: true },
     inputSchema:
     {
@@ -796,6 +797,14 @@ if (standalone != null)
       },
       required: ["path"],
     },
+  });
+  tools.push({
+    name: "query_diagram",
+    description: "Read part of a saved .drawio, .xml or editable .drawio.svg or .drawio.png diagram. " +
+      "Use search with text for matching labels and layer names, get with id for one entity, neighbors with id for connected blocks or ports, " +
+      "or contents with id for a group or layer and its internal and boundary edges. Pick a page when IDs repeat.",
+    annotations: { readOnlyHint: true },
+    inputSchema: standalone.files.queryDiagramSchema,
   });
   setPageTool.inputSchema.properties.preserveConnections =
   {
@@ -1004,6 +1013,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
     {
       const graph = files.describe(args?.path, args?.page);
       return { content: [{ type: "text", text: JSON.stringify(graph) }], structuredContent: graph };
+    }
+
+    if (name === "query_diagram" && files)
+    {
+      const result = files.query(args?.path, args);
+      return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
     }
 
     if (name === "list_pages" || name === "get_page" || name === "set_page")

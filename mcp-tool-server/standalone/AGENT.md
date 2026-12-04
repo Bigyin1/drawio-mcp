@@ -37,8 +37,14 @@ pass the absolute project directory in place of `${workspaceFolder}`.
 1. Use `create_drawio_file` with `path`, `format` and `content`. Save an editable
    `.drawio` file. For precise placement, get the XML guide with
    `get_drawio_reference({"format":"xml"})`.
-2. Use `describe_diagram` to read layers, blocks, ports, wires, text and
-   coordinates, along with explicitly assigned colors. Use `zOrder` and
+2. Use `query_diagram({"path":"docs/diagram.drawio.svg","mode":"search","text":"ALU"})`
+   to locate matching labels. Use the returned page and ID with `get` for
+   the full record, `neighbors` to follow wires, or `contents` to inspect a
+   group or layer. For upstream signals use `direction: "in"` and set
+   `depth` from 1 to 5. Inspect `boundaryEdges` for wires that leave a
+   group or layer. Check `truncated` before treating a subgraph as complete.
+   Use `describe_diagram` for the whole page, including coordinates,
+   explicitly assigned colors and all layers. Use `zOrder` and
    `overlaps` to see which figure is on top and where their bounds intersect.
    Select a page for a smaller graph. Check the path basis before using route coordinates.
    Use `get_page` to read the selected page's exact
@@ -55,7 +61,7 @@ pass the absolute project directory in place of `${workspaceFolder}`.
    For a `.drawio` source, export the current page with
    **Draw.io: Export To…** in VS Code before calling the image tool.
 
-The page, graph and check tools read the models in editable `.drawio.svg` and
+The page, query, graph and check tools read the models in editable `.drawio.svg` and
 `.drawio.png` files too. To edit one through MCP, first export a `.drawio`
 copy in VS Code and use `set_page` on that copy.
 

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { describeGraph } from "../standalone/diagram-graph.js";
+import { queryGraph } from "../standalone/diagram-query.js";
 
 const page = `<mxGraphModel pageWidth="827" pageHeight="1169" pageScale="2" backgroundPage="second" background="#ffffff">
 <root>
@@ -171,4 +172,134 @@ test("overlaps are page-local and reports disclose truncation for dense pages", 
     '<diagram id="b">' + dense + '</diagram><diagram id="c">' + sparse + '</diagram></mxfile>').pages;
   assert.deepEqual(pages.map(function(p) { return p.overlaps.length; }), [0, 1000, 0]);
   assert.deepEqual(pages.map(function(p) { return p.overlapCoverage.truncated; }), [false, true, false]);
+});
+
+test("query search returns paginated page-local IDs and get returns the full record", function()
+{
+  const first = { index: 0, id: "first", name: "Main & debug" };
+  const second = { index: 1, id: "second", name: "Overview" };
+  const duplicate = xml.replace('<diagram id="second" name="Overview"/>',
+    '<diagram id="second" name="Overview">' + page + '</diagram>');
+
+  const found = queryGraph(duplicate, { mode: "search", text: " алУ   a ", limit: 1 });
+  assert.deepEqual(found, { matches: [{ page: first, id: "a", kind: "block", label: "АЛУ\nA → B" }], nextOffset: 1 });
+  assert.deepEqual(queryGraph(duplicate, { mode: "search", text: "АЛУ", offset: found.nextOffset }),
+    { matches: [{ page: second, id: "a", kind: "block", label: "АЛУ\nA → B" }], nextOffset: null });
+  assert.deepEqual(queryGraph(duplicate, { mode: "search", page: "Main & debug", text: "design NOTES" }),
+    { matches: [{ page: first, id: "hidden", kind: "layer", label: "Design notes" }], nextOffset: null });
+  assert.deepEqual(queryGraph(xml, { mode: "search", text: "absent" }), { matches: [], nextOffset: null });
+
+  assert.throws(function() { queryGraph(duplicate, { mode: "get", id: "a" }); }, /multiple pages.*first.*second/);
+  const graph = describeGraph(xml, "0").pages[0];
+  for (const [kind, entity] of [["block", graph.nodes[1]], ["group", graph.nodes[0]], ["port", graph.nodes[2]],
+    ["layer", graph.layers[1]], ["edge", graph.edges[0]], ["label", graph.labels[1]]])
+  {
+    assert.deepEqual(queryGraph(duplicate, { mode: "get", page: "first", id: entity.id }),
+      { coordinateSpace: "page", page: first, kind, entity });
+  }
+});
+
+function ids(records)
+{
+  return records.map(function(record) { return record.id; }).sort();
+}
+
+test("neighbors follows saved directions and port aliases without treating crossings as junctions", function()
+{
+  const diagram = xml.replace("</root>", [
+    '<mxCell id="side-port" vertex="1" parent="a"><mxGeometry relative="1" as="geometry"/></mxCell>',
+    box("c", "data", 10, 10, 10, 10),
+    box("d", "data", 10, 10, 10, 10),
+    '<mxCell id="tail" edge="1" parent="hidden" source="b" target="c"/>',
+    '<mxCell id="cycle" edge="1" parent="group" source="c" target="b"/>',
+    '<mxCell id="branch" edge="1" parent="data" source="side-port" target="d"/>',
+    '<mxCell id="dangling" edge="1" parent="hidden" source="b"/>',
+    '</root>',
+  ].join(""));
+  const outgoing = queryGraph(diagram, { mode: "neighbors", id: "a", direction: "out" });
+  assert.deepEqual(ids(outgoing.edges), ["branch", "other", "wire"]);
+  assert.deepEqual(ids(outgoing.nodes), ["a", "b", "d", "port", "side-port"]);
+  assert.deepEqual(ids(outgoing.labels), ["wire-label"]);
+  assert.equal(outgoing.layers.find(function(layer) { return layer.id === "hidden"; }).visible, false);
+  assert.deepEqual(outgoing.boundaryEdges, []);
+  assert.equal(outgoing.truncated, false);
+  assert.equal(outgoing.overlaps, undefined);
+
+  const port = queryGraph(diagram, { mode: "neighbors", id: "port", depth: 5 });
+  assert.deepEqual(ids(port.nodes), ["a", "b", "c", "port"]);
+  assert.deepEqual(ids(port.edges), ["cycle", "other", "tail", "wire"]);
+  assert.deepEqual(ids(port.boundaryEdges), ["dangling"]);
+  assert.deepEqual(queryGraph(diagram, { mode: "neighbors", id: "port", direction: "in" }).edges, []);
+
+  const incoming = queryGraph(diagram, { mode: "neighbors", id: "c", direction: "in", depth: 2 });
+  assert.deepEqual(ids(incoming.edges), ["cycle", "other", "tail", "wire"]);
+  assert.deepEqual(ids(incoming.nodes), ["a", "b", "c", "port"]);
+});
+
+test("contents keeps hidden hierarchy and classifies wires by their saved endpoints", function()
+{
+  const diagram = xml.replace('id="group" vertex="1"', 'id="group" collapsed="1" vertex="1"').replace("</root>", [
+    box("nested", "group", 120, 10, 50, 50, "group;"),
+    box("child", "nested", 10, 10, 20, 20),
+    '<mxCell id="internal" edge="1" parent="hidden" source="port" target="child"/>',
+    '<mxCell id="free" edge="1" parent="nested"/>',
+    '</root>',
+  ].join(""));
+  const contents = queryGraph(diagram, { mode: "contents", id: "group" });
+  assert.deepEqual(ids(contents.nodes), ["a", "child", "group", "nested", "port"]);
+  assert.deepEqual(ids(contents.edges), ["free", "internal"]);
+  assert.deepEqual(ids(contents.boundaryEdges), ["other", "wire"]);
+  assert.deepEqual(ids(contents.labels), ["wire-label"]);
+  assert.equal(contents.nodes[0].collapsed, true);
+  assert.equal(contents.nodes.find(function(node) { return node.id === "child"; }).visible, false);
+  assert.equal(contents.truncated, false);
+
+  const hidden = queryGraph(diagram, { mode: "contents", id: "hidden" });
+  assert.deepEqual(ids(hidden.nodes), ["b"]);
+  assert.deepEqual(ids(hidden.labels), ["note", "wire-label"]);
+  assert.deepEqual(ids(hidden.boundaryEdges), ["other", "wire"]);
+  assert.equal(hidden.nodes[0].visible, false);
+});
+
+test("queries reject invalid modes, arguments, or entity kinds", function()
+{
+  for (const [options, error] of [
+    [{}, /mode must be/],
+    [{ mode: "search", text: " " }, /non-empty text/],
+    [{ mode: "search", text: "A", limit: 101 }, /limit/],
+    [{ mode: "search", text: "A", offset: -1 }, /offset/],
+    [{ mode: "get", page: "wrong", id: "a" }, /No page/],
+    [{ mode: "get", page: "", id: "a" }, /non-empty string/],
+    [{ mode: "get", id: "A" }, /No entity/],
+    [{ mode: "get" }, /exact entity ID/],
+    [{ mode: "neighbors", id: "a", depth: 6 }, /depth/],
+    [{ mode: "neighbors", id: "a", direction: "input" }, /direction/],
+    [{ mode: "neighbors", id: "wire" }, /block, group or port/],
+    [{ mode: "contents", id: "a" }, /group or layer/],
+  ])
+  {
+    assert.throws(function() { queryGraph(xml, options); }, error);
+  }
+});
+
+test("subgraphs disclose limits on entities and on combined internal and boundary edges", function()
+{
+  const nodes = Array.from({ length: 102 }, function(_, i)
+  {
+    return box("n" + i, "back", 0, i * 10, 10, 10);
+  }).join("");
+  const wires = Array.from({ length: 201 }, function(_, i)
+  {
+    return '<mxCell id="e' + i + '" edge="1" parent="back" source="n0"' +
+      (i % 2 === 0 ? ' target="n101"' : "") + '/>';
+  }).join("");
+  const diagram = '<mxfile><diagram id="p">' + model(nodes + wires) + '</diagram></mxfile>';
+  const group = queryGraph(diagram, { mode: "contents", id: "back" });
+  assert.equal(group.nodes.length + group.layers.length + group.labels.length, 100);
+  assert.equal(group.edges.length, 200);
+  assert.equal(group.truncated, true);
+  const neighbors = queryGraph(diagram, { mode: "neighbors", id: "n0" });
+  assert.equal(neighbors.edges.length, 100);
+  assert.equal(neighbors.boundaryEdges.length, 100);
+  assert.equal(neighbors.truncated, true);
 });
