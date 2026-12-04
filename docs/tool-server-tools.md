@@ -61,6 +61,10 @@ owners. Free text and separate label cells appear in `labels`.
   stored relative geometry is available even when the editor computes
   the route. Use `get_page` for the underlying XML and `get_diagram_image`
   for the saved rendering.
+- `colors` reports explicit fill, stroke, text, gradient, label background
+  and label border colors. It preserves values such as `none` and `inherit`.
+  The page includes its explicit `backgroundColor`. Inspect the saved image
+  for theme colors and per-span HTML text colors.
 
 ## `check_diagram` (standalone executable)
 

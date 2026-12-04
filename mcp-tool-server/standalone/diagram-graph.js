@@ -2,6 +2,14 @@ import { decompressDiagram, findPage, parseDiagrams } from "../src/pages.js";
 import { decodeEntities, edgeLabelPoint, plainText, readScene, usesEditorRouting } from "./drc-model.js";
 
 const XML_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const COLOR_KEYS = {
+  fill: "fillColor",
+  stroke: "strokeColor",
+  text: "fontColor",
+  gradient: "gradientColor",
+  labelBackground: "labelBackgroundColor",
+  labelBorder: "labelBorderColor",
+};
 
 function geometryOf(cell)
 {
@@ -18,8 +26,13 @@ function labelOf(cell)
 
 function identity(cell)
 {
+  const colors = {};
+  for (const [name, key] of Object.entries(COLOR_KEYS))
+  {
+    if (cell.style[key] !== undefined) colors[name] = cell.style[key];
+  }
   return { id: cell.id, parentId: cell.a.parent ?? null, layerId: cell.layerId ?? null,
-    visible: cell.visible ?? null, link: cell.link };
+    visible: cell.visible ?? null, link: cell.link, colors: Object.keys(colors).length ? colors : undefined };
 }
 
 function absolutePoint(origin, point)
@@ -159,7 +172,7 @@ function pageGraph(diagram)
   const size = settings.pageWidth != null && settings.pageHeight != null ?
     { width: Number(settings.pageWidth), height: Number(settings.pageHeight), scale: Number(settings.pageScale ?? 1) } : undefined;
   return { index, id: attrs.id ?? null, name: attrs.name ?? null, group: attrs.group, size,
-    backgroundPageId: settings.backgroundPage, layers, nodes, edges, labels };
+    backgroundPageId: settings.backgroundPage, backgroundColor: settings.background, layers, nodes, edges, labels };
 }
 
 export function describeGraph(xml, page)
