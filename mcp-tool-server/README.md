@@ -259,9 +259,10 @@ Every `open_drawio_*` call opens the diagram in your default browser and returns
 ### `get_diagram_image`
 
 Return a saved PNG or SVG directly to a multimodal MCP client. For example,
-`{"path":"docs/diagram.drawio.png"}` reads the saved image from the project.
+`{"path":"docs/diagram.drawio.svg","format":"png"}` rasterizes a saved SVG
+offline. Omit `format` to receive the original bytes.
 The Node.js server and the standalone executable both support ordinary and
-editable exports up to 8 MiB. Use a PNG for clients that require raster input.
+editable exports up to 8 MiB.
 
 ### `open_drawio_xml`
 

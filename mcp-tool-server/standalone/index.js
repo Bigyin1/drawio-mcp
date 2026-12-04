@@ -1,5 +1,10 @@
 import elkSource from "./.assets/drawio-elk.js" with { type: "text" };
 import libavoidWasm from "../vendor/libavoid/libavoid.wasm" with { type: "file" };
+import resvgWasm from "@resvg/resvg-wasm/index_bg.wasm" with { type: "file" };
+import sansRegular from "../vendor/liberation-sans/LiberationSans-Regular.ttf" with { type: "file" };
+import sansBold from "../vendor/liberation-sans/LiberationSans-Bold.ttf" with { type: "file" };
+import sansItalic from "../vendor/liberation-sans/LiberationSans-Italic.ttf" with { type: "file" };
+import sansBoldItalic from "../vendor/liberation-sans/LiberationSans-BoldItalic.ttf" with { type: "file" };
 import packageInfo from "../package.json";
 import shapeIndex from "../../shape-search/search-index.json" with { type: "text" };
 import xmlReference from "../../shared/xml-reference.md" with { type: "text" };
@@ -13,6 +18,7 @@ configureStandalone({
   packageInfo,
   elkSource,
   libavoidWasm,
+  svgAssets: { wasm: resvgWasm, fonts: [sansRegular, sansBold, sansItalic, sansBoldItalic] },
   shapeIndex,
   references:
   {

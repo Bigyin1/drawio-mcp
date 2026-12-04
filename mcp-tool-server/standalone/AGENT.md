@@ -49,9 +49,10 @@ pass the absolute project directory in place of `${workspaceFolder}`.
    coordinates to locate the problem. A call with a `page` and `focus` index
    also returns a highlighted SVG fragment. Re-run the check after editing.
 4. Inspect the saved visual export with
-   `get_diagram_image({"path":"docs/diagram.png"})`. The tool returns the
-   original PNG or SVG as MCP image content. Use PNG when the client requires
-   raster input. For a `.drawio` source, export the current page with
+   `get_diagram_image({"path":"docs/diagram.drawio.svg","format":"png"})`.
+   Omit `format` to return the original image. With SVG input, the PNG
+   preview uses the fallback text or images saved inside the SVG.
+   For a `.drawio` source, export the current page with
    **Draw.io: Export To…** in VS Code before calling the image tool.
 
 The page, graph and check tools read the models in editable `.drawio.svg` and

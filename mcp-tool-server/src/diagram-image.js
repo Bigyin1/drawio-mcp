@@ -2,6 +2,7 @@ import { constants, openSync, fstatSync, readSync, closeSync } from "node:fs";
 import { extname } from "node:path";
 import { inspectXml } from "./inspect-xml.js";
 import { pngChunks } from "./png-chunks.js";
+import { svgToPng } from "./svg-raster.js";
 
 // MCP image content carries a second, base64-encoded copy of the input.
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -49,28 +50,54 @@ function validatePng(bytes)
   }
 }
 
-function validateSvg(bytes)
+function readSvg(bytes)
 {
   const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" :
     bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
-  const { root } = inspectXml(new TextDecoder(encoding, { fatal: true }).decode(bytes), true);
+  const svg = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  const { root } = inspectXml(svg, true);
   const colon = root.name.indexOf(":");
   const namespace = colon < 0 ? "xmlns" : "xmlns:" + root.name.slice(0, colon);
   if (root.name.slice(colon + 1) !== "svg" || root.attributes[namespace] !== "http://www.w3.org/2000/svg")
   {
     throw new Error("Expected an SVG image in the SVG namespace");
   }
+  return { svg, root };
 }
 
-export function getDiagramImage(path)
+export async function getDiagramImage(path, format)
 {
-  const extension = typeof path === "string" ? extname(path).toLowerCase() : "";
-  if (extension !== ".png" && extension !== ".svg")
+  const source = typeof path === "string" ? extname(path).toLowerCase().slice(1) : "";
+  if (source !== "png" && source !== "svg")
   {
     throw new Error("Pass the path to a saved PNG or SVG image. For .drawio XML, use Draw.io: Export To… in VS Code first.");
   }
-  const bytes = readImage(path);
-  if (extension === ".png") validatePng(bytes);
-  else validateSvg(bytes);
-  return { type: "image", mimeType: extension === ".png" ? "image/png" : "image/svg+xml", data: bytes.toString("base64") };
+  if (format !== undefined && format !== "png" && format !== "svg")
+  {
+    throw new Error('format must be "png" or "svg"');
+  }
+  if (source === "png" && format === "svg")
+  {
+    throw new Error("SVG output requires a saved SVG. Use PNG output for this file.");
+  }
+
+  let bytes = readImage(path);
+  let missingImages = 0;
+  if (source === "png") validatePng(bytes);
+  else
+  {
+    const { svg, root } = readSvg(bytes);
+    if (format === "png")
+    {
+      ({ bytes, missingImages } = await svgToPng(svg, root));
+      if (bytes.length > MAX_IMAGE_BYTES) throw new Error("The generated PNG exceeds 8 MiB. Use SVG output or a smaller export.");
+    }
+  }
+  const mimeType = (format ?? source) === "png" ? "image/png" : "image/svg+xml";
+  const content = [{ type: "image", mimeType, data: bytes.toString("base64") }];
+  if (missingImages)
+  {
+    content.push({ type: "text", text: "The PNG preview omits linked images. Embed the images in the SVG for offline rendering." });
+  }
+  return { content };
 }

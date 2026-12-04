@@ -23,15 +23,19 @@ source file in place, so use a copy to keep the XML file for further MCP edits.
 
 Pass the path to a saved PNG or SVG to inspect the diagram visually.
 Ordinary exports and editable `.drawio.png` and `.drawio.svg` files work.
-For example, `get_diagram_image({"path":"docs/pipeline.drawio.png"})` returns
-one MCP image block with the original bytes and MIME type `image/png`.
-SVG uses `image/svg+xml`. Choose a saved PNG for clients that require raster
-input. The displayed page is the one in the saved image.
+`get_diagram_image({"path":"docs/pipeline.drawio.svg","format":"png"})`
+returns an MCP image block with MIME type `image/png`. Omit `format` to
+receive the original image, or specify `format: "svg"` for SVG input.
+The displayed page is the one in the saved image.
 
 Paths can be absolute or relative to the server's working directory
-(`--workspace` in the standalone executable). The input limit is 8 MiB
-before base64 encoding. For a `.drawio` source, save an image with
-**Draw.io: Export To…** in VS Code and pass the exported file.
+(`--workspace` in the standalone executable). The input and result are
+limited to 8 MiB each before base64 encoding. Generated PNGs have a
+maximum side of 4096 pixels and use a light background for transparent
+exports by default. Rendering runs offline with bundled fonts and uses
+the SVG's saved fallback branches for HTML labels. A fallback can shorten
+rich text. For a `.drawio` source, save an image with **Draw.io: Export To…**
+in VS Code and pass the exported file.
 
 ## `describe_diagram` (standalone executable)
 

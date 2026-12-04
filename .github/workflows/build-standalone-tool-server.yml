@@ -55,7 +55,8 @@ jobs:
             -C "$PWD/dist" drawio-mcp-linux-x64 \
             -C "$PWD/standalone" AGENT.md \
             -C "$PWD/.." LICENSE \
-            -C "$PWD" vendor/libavoid/LICENSE
+            -C "$PWD" vendor/libavoid/LICENSE vendor/liberation-sans/LICENSE vendor/liberation-sans/README.md \
+            vendor/resvg-wasm/LICENSE vendor/resvg-wasm/README.md
       - name: Test the standalone binary on glibc 2.17 with networking disabled
         run: |
           unpacked=$(mktemp -d)
@@ -105,5 +106,5 @@ jobs:
           the `AGENT.md` setup and tool guide, and license files.
 
           Includes the local file tools, YAML DRC and `get_diagram_image` for
-          saved PNG and SVG exports.
+          saved PNG and SVG exports. Request PNG output to rasterize a saved SVG.
           NOTES

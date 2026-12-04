@@ -673,12 +673,16 @@ const tools =
     description:
       "Return a saved local PNG or SVG directly as MCP image content for visual inspection of labels, spacing and connectors. " +
       "Accepts ordinary exports and editable .drawio.png or .drawio.svg files up to 8 MiB. " +
-      "Use a saved PNG for clients that require raster image input. The image shows the saved export.",
+      "If the source is SVG, request format png for multimodal clients that need raster input. Omit format to return the original image.",
     annotations: { readOnlyHint: true },
     inputSchema:
     {
       type: "object",
-      properties: { path: { type: "string", description: "Absolute or project-relative path to the saved PNG or SVG." } },
+      properties:
+      {
+        path: { type: "string", description: "Absolute or project-relative path to the saved PNG or SVG." },
+        format: { type: "string", enum: ["png", "svg"], description: "Requested output. PNG works for SVG and PNG inputs. SVG requires an SVG input." },
+      },
       required: ["path"],
     },
   },
@@ -985,7 +989,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
 
     if (name === "get_diagram_image")
     {
-      return { content: [getDiagramImage(args?.path)] };
+      return await getDiagramImage(args?.path, args?.format);
     }
 
     if (name === "check_diagram" && files)

@@ -139,7 +139,8 @@ try
   assert.deepEqual(readFileSync(join(workspace, path)), edited);
 
   const svg = '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">' +
-    '<svg xmlns="http://www.w3.org/2000/svg" content="' + escapeXml(multi) + '"><rect width="1" height="1"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="32" content="' + escapeXml(multi) + '">' +
+    '<rect width="120" height="32" fill="#dae8fc"/><text x="10" y="21" font-family="Helvetica">Сигнал</text></svg>';
   const png = pngWithMetadata("tEXt", Buffer.from("mxfile\0" + encodeURIComponent(multi)));
   for (const [imagePath, image] of [["diagram.drawio.svg", svg], ["diagram.drawio.png", png]])
   {
@@ -148,6 +149,20 @@ try
     const preview = await client.callTool({ name: "get_diagram_image", arguments: { path: imagePath } });
     const mimeType = imagePath.endsWith(".svg") ? "image/svg+xml" : "image/png";
     assert.deepEqual(preview.content, [{ type: "image", mimeType, data: Buffer.from(image).toString("base64") }]);
+    const raster = (await client.callTool({ name: "get_diagram_image", arguments: { path: imagePath, format: "png" } })).content[0];
+    assert.equal(raster.type, "image");
+    assert.equal(raster.mimeType, "image/png");
+    const pixels = Buffer.from(raster.data, "base64");
+    if (mimeType === "image/svg+xml")
+    {
+      assert.equal(pixels.readUInt32BE(16), 120);
+      assert.equal(pixels.readUInt32BE(20), 32);
+      writeFileSync(join(workspace, "without-text.svg"), svg.replace(/<text\b[^>]*>[^<]*<\/text>/, ""));
+      const bare = await client.callTool({ name: "get_diagram_image", arguments: { path: "without-text.svg", format: "png" } });
+      assert.equal(bare.content[0].mimeType, "image/png");
+      assert.notEqual(raster.data, bare.content[0].data);
+    }
+    else assert.deepEqual(pixels, png);
     const pages = JSON.parse(await call("list_pages", { path: imagePath }));
     assert.deepEqual(pages.map(function(page) { return page.id; }), ["first", "second"]);
     assert.equal(await call("get_page", { path: imagePath, page: "second" }), second);
