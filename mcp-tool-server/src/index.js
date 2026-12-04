@@ -780,7 +780,7 @@ if (standalone != null)
   tools.push({
     name: "describe_diagram",
     description: "Read a saved diagram as a structured graph. Returns pages, layers, nested groups, blocks, ports, edges and labels, " +
-      "with cell IDs, page coordinates and explicit colors. Includes hidden layers. Use this to understand connections before editing and use get_page " +
+      "with cell IDs, page coordinates, explicit colors, drawing order and shape overlaps. Includes hidden layers. Use get_page " +
       "for exact XML. Omit page for all pages. Supports .drawio, .xml and editable .drawio.svg and .drawio.png.",
     annotations: { readOnlyHint: true },
     inputSchema:

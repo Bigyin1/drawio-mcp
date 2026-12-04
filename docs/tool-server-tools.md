@@ -65,6 +65,17 @@ owners. Free text and separate label cells appear in `labels`.
   and label border colors. It preserves values such as `none` and `inherit`.
   The page includes its explicit `backgroundColor`. Inspect the saved image
   for theme colors and per-span HTML text colors.
+- `zOrder` is the page-wide model order for figures and separate label
+  cells. Higher values are closer to the front. It follows the layer order
+  and the sequence of figures inside each group.
+- `overlaps` lists intersecting visible shapes on each page. Each entry gives
+  `topId`, `bottomId`, the shared `region` in page coordinates and
+  `bottomFraction` from 0 to 1. The fraction measures the intersection
+  of rectangular bounds, including the enclosing bounds of rotated shapes.
+  When available, `topFillOpacity` gives the upper shape's fill opacity
+  from 0 to 1. Use the saved image to confirm obscured pixels for transparent
+  fills and irregular outlines. `overlapCoverage` lists unresolved cells
+  and indicates whether the scan stopped at its comparison or output limit.
 
 ## `check_diagram` (standalone executable)
 

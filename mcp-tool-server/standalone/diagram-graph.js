@@ -1,7 +1,11 @@
 import { decompressDiagram, findPage, parseDiagrams } from "../src/pages.js";
+import { rotatedBounds } from "../../shared/mx-model.js";
 import { decodeEntities, edgeLabelPoint, plainText, readScene, usesEditorRouting } from "./drc-model.js";
 
 const XML_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const MAX_OVERLAPS = 1000;
+const MAX_OVERLAP_COMPARISONS = 2000000;
+const GEOMETRY_EPSILON = 1e-8;
 const COLOR_KEYS = {
   fill: "fillColor",
   stroke: "strokeColor",
@@ -122,6 +126,7 @@ function describeVertex(cell, scene, portIds)
   return {
     ...identity(cell),
     kind,
+    zOrder: cell.order,
     label: labelOf(cell),
     shape: style.shape ?? ["swimlane", "group", "ellipse", "rhombus", "triangle", "line", "image"].find(function(s)
     {
@@ -135,6 +140,74 @@ function describeVertex(cell, scene, portIds)
     rotation: style.rotation == null ? undefined : Number(style.rotation),
     collapsed: cell.a.collapsed === "1" || undefined,
   };
+}
+
+function fillOpacity(style, fillColor)
+{
+  if (fillColor === "none") return 0;
+  if (fillColor == null && style.fillOpacity == null && style.opacity == null) return undefined;
+  const opacity = Number(style.opacity ?? 100) / 100;
+  const fill = Number(style.fillOpacity ?? 100) / 100;
+  if (!Number.isFinite(opacity) || !Number.isFinite(fill)) return undefined;
+  return Math.max(0, Math.min(1, opacity)) * Math.max(0, Math.min(1, fill));
+}
+
+function describeOverlaps(nodes, cells)
+{
+  const shapes = [], overlaps = [], skippedCells = [];
+  for (const { id, bounds, visible, parentId, rotation, zOrder } of nodes)
+  {
+    const { style } = cells.get(id);
+    if (visible === false || Number(style.opacity) === 0) continue;
+
+    // The named group style supplies neither a fill nor a stroke by default.
+    const groupStyle = style.group === "1" || style.shape === "group";
+    const fillColor = style.fillColor ?? (groupStyle ? "none" : undefined);
+    if (groupStyle && fillColor === "none" && (style.strokeColor ?? "none") === "none") continue;
+    if (!bounds || cells.get(parentId)?.untransformed)
+    {
+      skippedCells.push(id);
+      continue;
+    }
+    if (bounds.width <= 0 || bounds.height <= 0) continue;
+    const box = Number.isFinite(rotation) && rotation % 360 ? rotatedBounds(bounds, rotation) : bounds;
+    shapes.push({ id, zOrder, box, fillOpacity: fillOpacity(style, fillColor) });
+  }
+
+  // Sweep from left to right. Dense pages still need a limit on both pair
+  // comparisons and the size of the result sent to the agent.
+  shapes.sort(function(a, b) { return a.box.x - b.box.x || a.zOrder - b.zOrder; });
+  let comparisons = 0;
+  for (let i = 0; i < shapes.length; i++)
+  {
+    const a = shapes[i];
+    for (let j = i + 1; j < shapes.length; j++)
+    {
+      const b = shapes[j];
+      const x = b.box.x, y = Math.max(a.box.y, b.box.y);
+      if (x >= a.box.x + a.box.width) break;
+      if (++comparisons > MAX_OVERLAP_COMPARISONS)
+      {
+        return { overlaps, overlapCoverage: { skippedCells, truncated: true } };
+      }
+      const width = Math.min(a.box.x + a.box.width, b.box.x + b.box.width) - x;
+      const height = Math.min(a.box.y + a.box.height, b.box.y + b.box.height) - y;
+      if (width <= GEOMETRY_EPSILON || height <= GEOMETRY_EPSILON) continue;
+      if (overlaps.length === MAX_OVERLAPS)
+      {
+        return { overlaps, overlapCoverage: { skippedCells, truncated: true } };
+      }
+      const [top, bottom] = a.zOrder > b.zOrder ? [a, b] : [b, a];
+      overlaps.push({
+        topId: top.id,
+        bottomId: bottom.id,
+        region: { x, y, width, height },
+        bottomFraction: Math.min(1, (width / bottom.box.width) * (height / bottom.box.height)),
+        topFillOpacity: top.fillOpacity,
+      });
+    }
+  }
+  return { overlaps, overlapCoverage: { skippedCells, truncated: false } };
 }
 
 function pageGraph(diagram)
@@ -172,7 +245,8 @@ function pageGraph(diagram)
   const size = settings.pageWidth != null && settings.pageHeight != null ?
     { width: Number(settings.pageWidth), height: Number(settings.pageHeight), scale: Number(settings.pageScale ?? 1) } : undefined;
   return { index, id: attrs.id ?? null, name: attrs.name ?? null, group: attrs.group, size,
-    backgroundPageId: settings.backgroundPage, backgroundColor: settings.background, layers, nodes, edges, labels };
+    backgroundPageId: settings.backgroundPage, backgroundColor: settings.background, layers, nodes, edges, labels,
+    ...describeOverlaps(nodes, cells) };
 }
 
 export function describeGraph(xml, page)

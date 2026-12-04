@@ -38,8 +38,9 @@ pass the absolute project directory in place of `${workspaceFolder}`.
    `.drawio` file. For precise placement, get the XML guide with
    `get_drawio_reference({"format":"xml"})`.
 2. Use `describe_diagram` to read layers, blocks, ports, wires, text and
-   coordinates, along with explicitly assigned colors. Select a page for a
-   smaller graph. Check the path basis before using route coordinates.
+   coordinates, along with explicitly assigned colors. Use `zOrder` and
+   `overlaps` to see which figure is on top and where their bounds intersect.
+   Select a page for a smaller graph. Check the path basis before using route coordinates.
    Use `get_page` to read the selected page's exact
    XML and pass the revised XML to `set_page`. Set
    `preserveConnections: true` for layout-only edits.

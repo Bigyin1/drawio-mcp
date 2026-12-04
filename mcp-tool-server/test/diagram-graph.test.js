@@ -101,4 +101,74 @@ test("transformed and disconnected elements retain model metadata", function()
   assert.equal(main.edges[0].path.basis, "unresolved");
   assert.equal(main.labels[0].boundsBasis, "unresolved");
   assert.equal(main.labels[0].geometry.x, 250);
+  assert.ok(main.overlapCoverage.skippedCells.includes("port"));
+});
+
+function box(id, parent, x, y, width, height, style = "")
+{
+  return `<mxCell id="${id}" parent="${parent}" vertex="1" style="${style}"><mxGeometry x="${x}" y="${y}" width="${width}" height="${height}" as="geometry"/></mxCell>`;
+}
+
+function model(cells)
+{
+  return `<mxGraphModel><root><mxCell id="0"/><mxCell id="back" parent="0"/><mxCell id="front" parent="0"/>${cells}</root></mxGraphModel>`;
+}
+
+function graphOf(cells)
+{
+  return describeGraph('<mxfile><diagram id="p">' + model(cells) + '</diagram></mxfile>').pages[0];
+}
+
+test("overlaps follow layer and group paint order even when XML or x order differs", function()
+{
+  const graph = graphOf(
+    '<mxCell id="hidden" parent="0" visible="0"/>' +
+    box("top", "front", 5, 15, 25, 30, "fillColor=#ff0000;opacity=80;fillOpacity=50;") +
+    box("base", "back", 20, 10, 40, 40) +
+    box("hidden-shape", "hidden", 20, 10, 40, 40) +
+    box("touching", "back", 60, 10, 40, 40) +
+    box("group", "back", 200, 200, 100, 100, "group;") +
+    box("child-back", "group", 10, 10, 30, 30) +
+    box("child-front", "group", 25, 10, 30, 30) +
+    box("group-cover", "back", 210, 220, 30, 10) +
+    box("label", "front", 20, 10, 40, 40, "text;")
+  );
+  const byId = new Map(graph.nodes.map(function(node) { return [node.id, node]; }));
+  assert.ok(byId.get("top").zOrder > byId.get("base").zOrder);
+  assert.ok(byId.get("group-cover").zOrder > byId.get("child-front").zOrder);
+  assert.deepEqual(graph.overlapCoverage, { skippedCells: [], truncated: false });
+  assert.deepEqual(graph.overlaps.map(function(hit) { return [hit.topId, hit.bottomId]; }),
+    [["top", "base"], ["group-cover", "child-back"], ["child-front", "child-back"], ["group-cover", "child-front"]]);
+  assert.deepEqual(graph.overlaps[0], {
+    topId: "top", bottomId: "base", region: { x: 20, y: 15, width: 10, height: 30 },
+    bottomFraction: 0.1875, topFillOpacity: 0.4,
+  });
+  assert.deepEqual(graph.overlaps[2].region, { x: 225, y: 210, width: 15, height: 30 });
+});
+
+test("rotated bounds and unfilled outlines are reported as geometric overlaps", function()
+{
+  const graph = graphOf(box("base", "back", 0, 0, 100, 100) +
+    box("outline", "front", 100, 20, 20, 80, "rotation=90;fillColor=none;strokeColor=#000000;"));
+  const [hit] = graph.overlaps;
+  assert.equal(hit.topId, "outline");
+  assert.equal(hit.topFillOpacity, 0);
+  for (const [key, expected] of Object.entries({ x: 70, y: 50, width: 30, height: 20 }))
+  {
+    assert.ok(Math.abs(hit.region[key] - expected) < 1e-8);
+  }
+  assert.ok(Math.abs(hit.bottomFraction - 0.06) < 1e-8);
+});
+
+test("overlaps are page-local and reports disclose truncation for dense pages", function()
+{
+  const sparse = model(box("same-id", "back", 0, 0, 10, 10));
+  const dense = model(Array.from({ length: 46 }, function(_, i)
+  {
+    return box("shape-" + i, "back", 0, 0, 10, 10);
+  }).join(""));
+  const pages = describeGraph('<mxfile><diagram id="a">' + sparse + '</diagram>' +
+    '<diagram id="b">' + dense + '</diagram><diagram id="c">' + sparse + '</diagram></mxfile>').pages;
+  assert.deepEqual(pages.map(function(p) { return p.overlaps.length; }), [0, 1000, 0]);
+  assert.deepEqual(pages.map(function(p) { return p.overlapCoverage.truncated; }), [false, true, false]);
 });

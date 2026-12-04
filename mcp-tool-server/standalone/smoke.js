@@ -120,6 +120,18 @@ try
   assert.equal(firstGraph.edges[0].source.cellId, "a");
   assert.equal(firstGraph.edges[0].target.cellId, "b");
   assert.deepEqual(readFileSync(join(workspace, path)), edited);
+  const overlapPath = "overlapping-boxes.drawio";
+  await create(overlapPath, technical.replace('x="230" y="60"', 'x="70" y="60"'));
+  const [overlapPage] = JSON.parse(await call("describe_diagram", { path: overlapPath })).pages;
+  const overlap = overlapPage.overlaps.find(function(entry) { return entry.topId === "b" && entry.bottomId === "a"; });
+  assert.deepEqual(overlap, {
+    topId: "b", bottomId: "a", region: { x: 80, y: 70, width: 50, height: 50 }, bottomFraction: 0.5,
+  });
+  const [back, front] = ["a", "b"].map(function(id)
+  {
+    return overlapPage.nodes.find(function(node) { return node.id === id; });
+  });
+  assert.ok(front.zOrder > back.zOrder);
   assert.match(await call("get_page", { path, page: "0" }), /Обновление/);
   assert.equal(await call("get_page", { path, page: "second" }), second);
   await call("set_page", { path, page: "0", content: "<mxGraphModel><bad></mxGraphModel>" }, true);

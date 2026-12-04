@@ -806,7 +806,7 @@ MxGraph.prototype.isTransparentBounds = function(cell)
 
 // mxUtils.getBoundingBox: the axis-aligned box of a rectangle rotated around
 // its center.
-function rotatedBounds(rect, rotation)
+export function rotatedBounds(rect, rotation)
 {
   var rad = rotation * Math.PI / 180;
   var cos = Math.cos(rad);
