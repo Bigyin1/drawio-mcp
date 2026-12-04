@@ -42,8 +42,10 @@ npm start
 ### Standalone executable for headless Linux
 
 The **Build Standalone Tool Server** workflow produces `drawio-mcp-linux-x64` for
-Linux x86-64 with SSE4.2 and glibc 2.17 or newer. Copy the executable to the
-remote host and make it executable. The bound MCP client runs it over stdio.
+Linux x86-64 with SSE4.2 and glibc 2.17 or newer. Release builds ship as
+`drawio-mcp-linux-x64.tar.gz` with the executable and an
+[agent guide](standalone/AGENT.md). Verify the archive with `sha256sum -c SHA256SUMS`
+and extract it on the remote host. The MCP client runs the executable over stdio.
 Use the client's working directory for project-relative paths or pass
 `--workspace /srv/project` to choose the project explicitly.
 

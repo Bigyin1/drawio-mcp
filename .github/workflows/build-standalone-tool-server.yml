@@ -49,18 +49,29 @@ jobs:
           test "$RELEASE_TAG" = "v$version"
       - name: Test the Node tool server
         run: DRAWIO_ELK_URL="$PWD/standalone/.assets/drawio-elk.js" npm test
+      - name: Package the executable and agent guide
+        run: |
+          tar -czf dist/drawio-mcp-linux-x64.tar.gz \
+            -C "$PWD/dist" drawio-mcp-linux-x64 \
+            -C "$PWD/standalone" AGENT.md \
+            -C "$PWD/.." LICENSE \
+            -C "$PWD" vendor/libavoid/LICENSE
       - name: Test the standalone binary on glibc 2.17 with networking disabled
         run: |
+          unpacked=$(mktemp -d)
+          tar -xzf dist/drawio-mcp-linux-x64.tar.gz -C "$unpacked"
+          test -x "$unpacked/drawio-mcp-linux-x64"
+          cmp standalone/AGENT.md "$unpacked/AGENT.md"
           docker pull --platform=linux/amd64 "$CENTOS_IMAGE"
-          node standalone/smoke.js dist/drawio-mcp-linux-x64 "$CENTOS_IMAGE"
+          node standalone/smoke.js "$unpacked/drawio-mcp-linux-x64" "$CENTOS_IMAGE"
       - name: Write checksum
         working-directory: mcp-tool-server/dist
-        run: sha256sum drawio-mcp-linux-x64 > SHA256SUMS
+        run: sha256sum drawio-mcp-linux-x64.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: drawio-mcp-linux-x64
           path: |
-            mcp-tool-server/dist/drawio-mcp-linux-x64
+            mcp-tool-server/dist/drawio-mcp-linux-x64.tar.gz
             mcp-tool-server/dist/SHA256SUMS
           if-no-files-found: error
 
@@ -85,13 +96,13 @@ jobs:
           sha256sum --check SHA256SUMS
           gh release create "$RELEASE_TAG" --verify-tag --prerelease \
             --title "Draw.io MCP $RELEASE_TAG (Bun)" \
-            --notes-file - drawio-mcp-linux-x64 SHA256SUMS <<'NOTES'
+            --notes-file - drawio-mcp-linux-x64.tar.gz SHA256SUMS <<'NOTES'
           Standalone Draw.io MCP server built with Bun 1.4.5 for Linux x86-64.
           CI tests the executable offline on CentOS 7 userspace with glibc 2.17.
 
-          Run `sha256sum -c SHA256SUMS` to verify the download, then use
-          `chmod +x drawio-mcp-linux-x64` and configure the MCP client to start
-          `drawio-mcp-linux-x64 --workspace /path/to/project` over stdio.
+          Run `sha256sum -c SHA256SUMS` to verify the archive, then
+          `tar -xzf drawio-mcp-linux-x64.tar.gz` to extract the executable,
+          the `AGENT.md` setup and tool guide, and license files.
 
           Includes the local file tools, YAML DRC and `get_diagram_image` for
           saved PNG and SVG exports.

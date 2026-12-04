@@ -1,5 +1,9 @@
 # Changelog
 
+## Standalone MCP Tool Server 1.14.0-bun.2 (4 December 2026)
+
+- Package the Linux executable, the agent guide and licenses in a single `.tar.gz` with a SHA-256 checksum. CI tests the executable extracted from that archive.
+
 ## Standalone MCP Tool Server 1.14.0-bun.1 (4 December 2026)
 
 - Run the stdio server from a single Bun executable on Linux x86-64 with glibc 2.17 or newer.
