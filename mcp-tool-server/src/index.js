@@ -777,6 +777,22 @@ const XML_OPTION_VALUES =
 if (standalone != null)
 {
   const setPageTool = tools.find(function(tool) { return tool.name === "set_page"; });
+  tools.push({
+    name: "describe_diagram",
+    description: "Read a saved diagram as a structured graph. Returns pages, layers, nested groups, blocks, ports, edges and labels, " +
+      "with cell IDs and page coordinates. Includes hidden layers. Use this to understand connections before editing and use get_page " +
+      "for exact XML. Omit page for all pages. Supports .drawio, .xml and editable .drawio.svg and .drawio.png.",
+    annotations: { readOnlyHint: true },
+    inputSchema:
+    {
+      type: "object", properties:
+      {
+        path: { type: "string", description: "Local .drawio, .xml, .drawio.svg or .drawio.png file." },
+        page: { type: "string", description: "Optional zero-based index as a string, exact page name or page ID." },
+      },
+      required: ["path"],
+    },
+  });
   setPageTool.inputSchema.properties.preserveConnections =
   {
     type: "boolean", description: "For cosmetic edits, refuse to write if an edge, endpoint, port or fixed anchor changes.",
@@ -978,6 +994,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
       const content = [{ type: "text", text: JSON.stringify({ pages }) }];
       if (resource) content.push(resource);
       return { content, structuredContent: { pages } };
+    }
+
+    if (name === "describe_diagram" && files)
+    {
+      const graph = files.describe(args?.path, args?.page);
+      return { content: [{ type: "text", text: JSON.stringify(graph) }], structuredContent: graph };
     }
 
     if (name === "list_pages" || name === "get_page" || name === "set_page")

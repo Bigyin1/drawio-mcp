@@ -95,6 +95,7 @@ try
   const { tools } = await client.listTools();
   assert.ok(tools.some(function(tool) { return tool.name === "create_drawio_file"; }));
   assert.ok(tools.some(function(tool) { return tool.name === "check_diagram"; }));
+  assert.ok(tools.some(function(tool) { return tool.name === "describe_diagram"; }));
   assert.ok(tools.every(function(tool) { return tool.description.length <= 2048; }));
   for (const format of ["xml", "mermaid"])
   {
@@ -106,6 +107,19 @@ try
   assert.match(await create("docs/technical", multi), /docs\/technical\.drawio\./);
   await call("set_page", { path, page: "0", content: technical.replace("Вход", "Обновление") });
   const edited = readFileSync(join(workspace, path));
+  const graphCall = await client.callTool({ name: "describe_diagram", arguments: { path } });
+  const graph = graphCall.structuredContent;
+  assert.deepEqual(graph, JSON.parse(graphCall.content[0].text));
+  assert.deepEqual(graph.pages.map(function(page) { return page.id; }), ["first", "second"]);
+  const [firstGraph, secondGraph] = graph.pages;
+  const input = firstGraph.nodes.find(function(node) { return node.id === "a"; });
+  assert.equal(input.parentId, "group");
+  assert.equal(input.layerId, "1");
+  assert.equal(input.label, "Обновление");
+  assert.deepEqual(input.bounds, { x: 30, y: 70, width: 100, height: 50 });
+  assert.equal(firstGraph.edges[0].source.cellId, "a");
+  assert.equal(firstGraph.edges[0].target.cellId, "b");
+  assert.deepEqual(readFileSync(join(workspace, path)), edited);
   assert.match(await call("get_page", { path, page: "0" }), /Обновление/);
   assert.equal(await call("get_page", { path, page: "second" }), second);
   await call("set_page", { path, page: "0", content: "<mxGraphModel><bad></mxGraphModel>" }, true);
@@ -125,6 +139,7 @@ try
     const pages = JSON.parse(await call("list_pages", { path: imagePath }));
     assert.deepEqual(pages.map(function(page) { return page.id; }), ["first", "second"]);
     assert.equal(await call("get_page", { path: imagePath, page: "second" }), second);
+    assert.deepEqual(JSON.parse(await call("describe_diagram", { path: imagePath, page: "second" })).pages, [secondGraph]);
     const report = JSON.parse(await call("check_diagram", { path: imagePath, page: "second" }));
     assert.equal(report.pages[0].index, 1);
     assert.equal(report.pages[0].coverage.analyzedEdges, 1);
@@ -186,7 +201,7 @@ try
     { path: "unsupported.drawio", format: "mermaid", content: "classDiagram\nA <|-- B" }, true);
   assert.throws(function() { readFileSync(join(workspace, "unsupported.drawio")); }, { code: "ENOENT" });
   assert.deepEqual(protocolErrors, []);
-  console.log("Standalone stdio, XML file edits, editable image reads, references, search, converters, ELK and libavoid passed");
+  console.log("Standalone stdio, XML file edits, graph descriptions, editable image reads, references, search, converters, ELK and libavoid passed");
 }
 finally
 {

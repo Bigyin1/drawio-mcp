@@ -12,23 +12,32 @@ function readCells(xml)
 {
   const parser = new SaxesParser();
   const cells = new Map();
-  if (!xml.trim()) return cells; // An empty <diagram/> is a blank page.
+  if (!xml.trim()) return { cells, settings: {} }; // An empty <diagram/> is a blank page.
   let cell, wrapper, geometry, points;
-  let first = true;
+  let settings;
+  let rootDepth = 0;
+  let wrapperDepth = 0;
+  let depth = 0;
   parser.on("doctype", function() { throw new Error("Unexpected diagram document type"); });
   parser.on("opentag", function(tag)
   {
     const a = tag.attributes;
-    if (first && tag.name !== "mxGraphModel") throw new Error("Expected an mxGraphModel page");
-    first = false;
+    if (depth++ === 0)
+    {
+      if (tag.name !== "mxGraphModel") throw new Error("Expected an mxGraphModel page");
+      settings = a;
+    }
+    if (depth === 2 && tag.name === "root") rootDepth = depth;
+    if (rootDepth && depth === rootDepth + 1 && tag.name !== "mxCell")
+    {
+      wrapper = a;
+      wrapperDepth = depth;
+    }
     switch (tag.name)
     {
-      case "object":
-      case "UserObject":
-        wrapper = a;
-        break;
       case "mxCell":
       {
+        if (!rootDepth || (depth !== rootDepth + 1 && depth !== wrapperDepth + 1)) break;
         const style = Object.create(null);
         for (const token of (a.style || "").split(";"))
         {
@@ -36,7 +45,7 @@ function readCells(xml)
           if (index >= 0) style[token.slice(0, index)] = token.slice(index + 1);
           else if (token) style[token] = "1";
         }
-        cell = { id: wrapper?.id ?? a.id, value: wrapper?.label ?? a.value ?? "", a, style,
+        cell = { id: wrapper?.id ?? a.id, value: wrapper?.label ?? a.value ?? "", link: wrapper?.link ?? a.link, a, style,
           edge: a.edge === "1", vertex: a.vertex === "1", children: [], points: [] };
         if (cell.id != null)
         {
@@ -67,11 +76,17 @@ function readCells(xml)
     if (tag.name === "mxCell") cell = null;
     if (tag.name === "mxGeometry") geometry = null;
     if (tag.name === "Array") points = false;
-    if (tag.name === "object" || tag.name === "UserObject") wrapper = null;
+    if (depth === wrapperDepth)
+    {
+      wrapper = null;
+      wrapperDepth = 0;
+    }
+    if (depth === rootDepth) rootDepth = 0;
+    depth--;
   });
   parser.write(xml).close();
   for (const item of cells.values()) cells.get(item.a.parent)?.children.push(item);
-  return cells;
+  return { cells, settings };
 }
 
 function endpoint(edge, side, cells)
@@ -117,15 +132,29 @@ function center(box)
   return box && { x: box.x + box.w / 2, y: box.y + box.h / 2 };
 }
 
-function plainText(value, html)
+export function decodeEntities(text, entities)
 {
-  if (!html) return value;
-  return value.replace(/<br\s*\/?\s*>|<\/(?:p|div)>/gi, "\n")
-    .replace(/<[^>]*>/g, "").replace(/&nbsp;|&#160;/g, " ").replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&").trim();
+  return text.replace(/&(#x[\da-f]+|#\d+|[a-z][a-z\d]*);/gi, function(entity, name)
+  {
+    if (Object.hasOwn(entities, name)) return entities[name];
+    if (!name.startsWith("#")) return entity;
+    const hex = name[1].toLowerCase() === "x";
+    const code = parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10);
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : entity;
+  });
 }
 
-function edgeLabelPoint(edge, g, offset)
+const HTML_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+  ndash: "–", mdash: "—", hellip: "…", middot: "·", rarr: "→", larr: "←", times: "×" };
+
+export function plainText(value, html)
+{
+  if (!html) return value;
+  const text = value.replace(/<br\s*\/?\s*>|<\/(?:p|div|li|tr)>/gi, "\n").replace(/<[^>]*>/g, "");
+  return decodeEntities(text, HTML_ENTITIES).replaceAll("\u00a0", " ").trim();
+}
+
+export function edgeLabelPoint(edge, g, offset)
 {
   if (g.relative !== "1")
   {
@@ -173,9 +202,15 @@ function labelFor(cell, box, owner)
       (w > box.w + 1 || h > box.h + 1) };
 }
 
-export function readScene(xml)
+export function usesEditorRouting(style)
 {
-  const cells = readCells(xml);
+  return style.curved === "1" || (Boolean(style.edgeStyle) && style.edgeStyle !== "none" &&
+    style.noEdgeStyle !== "1" && style.libavoidRouting !== "1");
+}
+
+export function readScene(xml, { allCells = false } = {})
+{
+  const { cells, settings } = readCells(xml);
   const edges = [], shapes = [], labels = [], order = [], skipped = [];
   const pins = new Map();
   const terminals = new Set();
@@ -189,30 +224,37 @@ export function readScene(xml)
       terminals.add(cell.a.source);
       terminals.add(cell.a.target);
     }
-    if (cell.a.parent == null) stack.push({ cell, parent: origin });
+    if (cell.a.parent == null) stack.push({ cell, origin });
   }
   while (stack.length)
   {
-    const { cell, parent } = stack.pop();
+    const { cell, origin } = stack.pop();
+    const parent = cells.get(cell.a.parent);
     const s = cell.style, g = cell.g || {};
-    if (cell.a.visible === "0" || s.opacity === "0") continue;
-    if (number(s.rotation) % 360 || s.flipH === "1" || s.flipV === "1" || s.direction && s.direction !== "east")
+    cell.visible = cell.a.visible !== "0" && s.opacity !== "0" && parent?.visible !== false && parent?.a.collapsed !== "1";
+    if (!allCells && !cell.visible) continue;
+    const transformed = Boolean(number(s.rotation) % 360 || s.flipH === "1" || s.flipV === "1" ||
+      s.direction && s.direction !== "east");
+    cell.untransformed = transformed || parent?.untransformed === true;
+    if (!allCells && transformed)
     {
       skipped.push(cell.id);
       continue;
     }
     const relative = g.relative === "1" && cell.vertex;
-    cell.box = { x: parent.x + number(g.x) * (relative ? parent.w : 1) + (relative ? number(cell.offset?.x) : 0),
-      y: parent.y + number(g.y) * (relative ? parent.h : 1) + (relative ? number(cell.offset?.y) : 0),
+    cell.box = { x: origin.x + number(g.x) * (relative ? origin.w : 1) + (relative ? number(cell.offset?.x) : 0),
+      y: origin.y + number(g.y) * (relative ? origin.h : 1) + (relative ? number(cell.offset?.y) : 0),
       w: number(g.width), h: number(g.height) };
-    cell.origin = parent;
+    cell.origin = origin;
+    cell.layerId = parent?.layerId ?? (parent && parent.a.parent == null && !cell.vertex && !cell.edge ? cell.id : null);
+    cell.edgeRelative = parent?.edge || parent?.edgeRelative === true;
     cell.order = order.length;
     order.push(cell);
-    if (cell.a.collapsed !== "1")
+    if (allCells || cell.a.collapsed !== "1")
     {
       for (let i = cell.children.length - 1; i >= 0; i--)
       {
-        stack.push({ cell: cell.children[i], parent: cell.vertex ? cell.box : parent });
+        stack.push({ cell: cell.children[i], origin: cell.vertex ? cell.box : origin });
       }
     }
   }
@@ -220,8 +262,8 @@ export function readScene(xml)
   {
     if (!cell.edge) continue;
     const s = cell.style;
-    if (s.strokeColor === "none" || s.strokeOpacity === "0") continue;
-    if (s.curved === "1" || (s.edgeStyle && s.edgeStyle !== "none" && s.noEdgeStyle !== "1" && s.libavoidRouting !== "1"))
+    if (!allCells && (s.strokeColor === "none" || s.strokeOpacity === "0")) continue;
+    if (usesEditorRouting(s) || cell.untransformed || cell.edgeRelative)
     {
       skipped.push(cell.id);
       continue;
@@ -233,7 +275,7 @@ export function readScene(xml)
     const ends = pins.get(cell.id);
     const src = cells.get(ends.source.port ?? ends.source.cell);
     const tgt = cells.get(ends.target.port ?? ends.target.cell);
-    if (src?.edge || tgt?.edge)
+    if (src?.edge || tgt?.edge || src?.untransformed || tgt?.untransformed || src?.edgeRelative || tgt?.edgeRelative)
     {
       skipped.push(cell.id);
       continue;
@@ -303,5 +345,5 @@ export function readScene(xml)
     if (label && parent?.vertex && terminals.has(parent.id)) label.free = false;
     if (label) labels.push(label);
   }
-  return { cells, shapes, edges, labels, pins, skipped };
+  return { cells, settings, shapes, edges, labels, pins, skipped };
 }

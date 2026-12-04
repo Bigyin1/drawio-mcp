@@ -6,6 +6,7 @@ import { assertPagePath, decompressDiagram, findPage, getPageXml, parseDiagrams,
 import { readPngDiagram } from "./png.js";
 import { workspaceConfig } from "./drc-config.js";
 import { checkPage, focusSvg } from "./drc.js";
+import { describeGraph } from "./diagram-graph.js";
 
 function imageFormat(path)
 {
@@ -94,6 +95,12 @@ function writeAtomic(path, data, original)
 export function getPage(path, page)
 {
   return getPageXml(read(path), page);
+}
+
+export function describe(path, page)
+{
+  assertPath(path);
+  return describeGraph(read(path), page);
 }
 
 function pageReport(checked, offset)

@@ -33,6 +33,35 @@ Paths can be absolute or relative to the server's working directory
 before base64 encoding. For a `.drawio` source, save an image with
 **Draw.io: Export To…** in VS Code and pass the exported file.
 
+## `describe_diagram` (standalone executable)
+
+Use `describe_diagram({"path":"docs/pipeline.drawio.svg"})` to read a
+diagram as a JSON graph. It accepts `.drawio`, `.xml`, and editable
+`.drawio.svg` and `.drawio.png` files. Omit `page` for all pages or pass a
+zero-based index as a string, the exact page name or the page ID.
+
+Each page has its index, ID, name, optional page group and paper dimensions,
+plus `layers`, `nodes`, `edges` and `labels`. Hidden layers and collapsed
+groups retain their contents. Cell IDs are scoped to a page. Each record
+keeps its cell ID, parent, layer and visibility when known. Nodes describe
+blocks, groups and ports. Labels on blocks and edges travel with their
+owners. Free text and separate label cells appear in `labels`.
+
+- `bounds` gives a cell's `x`, `y`, `width` and `height` in page units,
+  before zoom. Nested cell coordinates include the parent origin. Relative
+  ports include their offsets. For transforms the server exposes the
+  untransformed bounds and marks them as such.
+- Edges give the source and target cell IDs, plus known ports, fixed anchors
+  and endpoint coordinates. `path.waypoints` preserves authored points in
+  page coordinates. `path.points` gives a polyline when available.
+  `path.basis` is `model`, `estimate` for approximated perimeters or line
+  geometry, `editor` for routing computed by draw.io, or `unresolved` when
+  the model lacks usable geometry.
+- A label attached to an edge can include an estimated `position`. Its
+  stored relative geometry is available even when the editor computes
+  the route. Use `get_page` for the underlying XML and `get_diagram_image`
+  for the saved rendering.
+
 ## `check_diagram` (standalone executable)
 
 Run `check_diagram({path, page?})` on a saved `.drawio`, `.xml`, editable

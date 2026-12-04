@@ -37,8 +37,10 @@ pass the absolute project directory in place of `${workspaceFolder}`.
 1. Use `create_drawio_file` with `path`, `format` and `content`. Save an editable
    `.drawio` file. For precise placement, get the XML guide with
    `get_drawio_reference({"format":"xml"})`.
-2. Before editing, call `list_pages` and `get_page`. Pass the selected page's
-   XML to `set_page` after making the requested changes. Set
+2. Use `describe_diagram` to read layers, blocks, ports, wires, text and
+   coordinates. Select a page for a smaller graph. Check the path basis before
+   using route coordinates. Use `get_page` to read the selected page's exact
+   XML and pass the revised XML to `set_page`. Set
    `preserveConnections: true` for layout-only edits.
 3. Call `check_diagram({"path":"docs/diagram.drawio","page":"0"})` to check
    overlaps, clearances and visual connections. Use finding cell IDs and
@@ -50,7 +52,7 @@ pass the absolute project directory in place of `${workspaceFolder}`.
    raster input. For a `.drawio` source, export the current page with
    **Draw.io: Export To…** in VS Code before calling the image tool.
 
-The page and check tools read the models in editable `.drawio.svg` and
+The page, graph and check tools read the models in editable `.drawio.svg` and
 `.drawio.png` files too. To edit one through MCP, first export a `.drawio`
 copy in VS Code and use `set_page` on that copy.
 
