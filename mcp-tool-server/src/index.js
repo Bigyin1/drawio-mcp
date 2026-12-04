@@ -802,7 +802,8 @@ if (standalone != null)
     name: "query_diagram",
     description: "Read part of a saved .drawio, .xml or editable .drawio.svg or .drawio.png diagram. " +
       "Use search with text for matching labels and layer names, get with id for one entity, neighbors with id for connected blocks or ports, " +
-      "or contents with id for a group or layer and its internal and boundary edges. Pick a page when IDs repeat.",
+      "or contents with id for a group or layer and its internal and boundary edges. Pick a page when IDs repeat. " +
+      "Set includeVisualCandidates in neighbors to inspect nearby possible connections.",
     annotations: { readOnlyHint: true },
     inputSchema: standalone.files.queryDiagramSchema,
   });

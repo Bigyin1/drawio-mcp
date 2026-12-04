@@ -43,6 +43,10 @@ pass the absolute project directory in place of `${workspaceFolder}`.
    group or layer. For upstream signals use `direction: "in"` and set
    `depth` from 1 to 5. Inspect `boundaryEdges` for wires that leave a
    group or layer. Check `truncated` before treating a subgraph as complete.
+   For hand-drawn wires with doubtful attachment, request
+   `includeVisualCandidates: true` in `neighbors`. Compare the saved
+   `attachedTo` and possible candidate IDs, then inspect the saved image
+   when several candidates fit or the endpoint geometry is unavailable.
    Use `describe_diagram` for the whole page, including coordinates,
    explicitly assigned colors and all layers. Use `zOrder` and
    `overlaps` to see which figure is on top and where their bounds intersect.

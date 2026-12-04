@@ -1,5 +1,5 @@
 import { escapeXml } from "../../shared/semantic/xml-writer.js";
-import { readScene } from "./drc-model.js";
+import { pointDistance, readScene, samePin } from "./drc-model.js";
 
 const round = function(n) { return Math.round(n * 100) / 100; };
 const bounds = function(a, b)
@@ -7,13 +7,6 @@ const bounds = function(a, b)
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
 };
 const midpoint = function(box) { return { x: box.x + box.w / 2, y: box.y + box.h / 2 }; };
-
-function pointDistance(p, seg)
-{
-  const { a, b, length } = seg;
-  const t = Math.min(1, Math.max(0, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (length * length)));
-  return Math.hypot(p.x - a.x - t * (b.x - a.x), p.y - a.y - t * (b.y - a.y));
-}
 
 // Clip a segment to an axis-aligned rectangle in page coordinates.
 function clip(seg, box)
@@ -92,12 +85,6 @@ function hasArrow(edge, side)
 function contains(box, p)
 {
   return p.x > box.x && p.x < box.x + box.w && p.y > box.y && p.y < box.y + box.h;
-}
-
-function samePin(a, b)
-{
-  return a.cell != null && a.cell === b.cell && a.port === b.port && a.X === b.X && a.Y === b.Y &&
-    a.Dx === b.Dx && a.Dy === b.Dy && a.Perimeter === b.Perimeter;
 }
 
 // Follow a shared pin only up to the first fork. Coincidences after two

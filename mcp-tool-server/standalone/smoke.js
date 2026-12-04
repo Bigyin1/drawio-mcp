@@ -99,6 +99,7 @@ try
   const query = tools.find(function(tool) { return tool.name === "query_diagram"; });
   assert.equal(query.annotations.readOnlyHint, true);
   assert.deepEqual(query.inputSchema.properties.mode.enum, ["search", "get", "neighbors", "contents"]);
+  assert.equal(query.inputSchema.properties.includeVisualCandidates.default, false);
   assert.ok(tools.every(function(tool) { return tool.description.length <= 2048; }));
   for (const format of ["xml", "mermaid"])
   {
@@ -201,6 +202,34 @@ try
   assert.equal(await call("get_page", { path: "legacy.drawio.png", page: "0" }), technical);
 
   const configPath = join(workspace, ".drawio-drc.yaml");
+  const looseModel = technical.replace('source="a" target="b" parent="group" style="endArrow=block;"',
+    'source="a" parent="group" style="edgeStyle=none;endArrow=block;"')
+    .replace('<mxGeometry relative="1" as="geometry"/>',
+      '<mxGeometry relative="1" as="geometry"><mxPoint x="227" y="85" as="targetPoint"/></mxGeometry>');
+  const looseXml = '<mxfile><diagram id="loose">' + looseModel + '</diagram></mxfile>';
+  for (const [imagePath, image] of [
+    ["loose.drawio.svg", svg.replace(escapeXml(multi), escapeXml(looseXml))],
+    ["loose.drawio.png", pngWithMetadata("tEXt", Buffer.from("mxfile\0" + encodeURIComponent(looseXml)))],
+  ])
+  {
+    const absolute = join(workspace, imagePath);
+    writeFileSync(absolute, image);
+    const args = { path: imagePath, mode: "neighbors", id: "b", direction: "in", includeVisualCandidates: true };
+    const exact = JSON.parse(await call("query_diagram", args));
+    assert.deepEqual(exact.visualCandidates.matches, []);
+    assert.equal(exact.visualCandidates.tolerance, 2);
+    writeFileSync(configPath, "rules:\n  apparent-junction: { tolerance: 4 }\n");
+    const candidates = JSON.parse(await call("query_diagram", args));
+    assert.equal(candidates.visualCandidates.tolerance, 4);
+    assert.deepEqual(candidates.visualCandidates.matches, [{
+      edgeId: "e", end: "target", point: { x: 237, y: 95 }, attachedTo: null,
+      candidateId: "b", candidateKind: "block", distance: 3,
+    }]);
+    assert.deepEqual(candidates.edges, []);
+    assert.deepEqual(readFileSync(absolute), Buffer.from(image));
+    rmSync(configPath);
+  }
+
   writeFileSync(configPath, "onSave: true\nrules:\n  wire-through-shape: error\n");
   const withObstacle = multi.replace("shape=table;startSize=24;container=1;", "fillColor=#ffffff;");
   const created = await create("checks", withObstacle);

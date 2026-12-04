@@ -1,4 +1,6 @@
 import { readGraphPages } from "./diagram-graph.js";
+import { DEFAULT_JUNCTION_TOLERANCE } from "./drc-config.js";
+import { findVisualConnections } from "./visual-connections.js";
 
 const MAX_ENTITIES = 100;
 const MAX_CONNECTIONS = 200;
@@ -17,6 +19,7 @@ export const queryDiagramSchema =
     offset: { type: "integer", minimum: 0, default: 0, description: "Search offset or nextOffset from the previous result." },
     depth: { type: "integer", minimum: 1, maximum: 5, default: 1, description: "Connection hops for neighbors." },
     direction: { type: "string", enum: ["in", "out", "both"], default: "both", description: "Direction of the saved edges to follow in neighbors." },
+    includeVisualCandidates: { type: "boolean", default: false, description: "Include geometrically plausible alternate connections in neighbors." },
   },
   required: ["path", "mode"],
 };
@@ -44,7 +47,7 @@ function search(pages, text, limit, offset)
   const term = normalized(text);
   const matches = [];
   let found = 0;
-  for (const page of pages)
+  for (const { page } of pages)
   {
     const ref = pageRef(page);
     for (const { kind, entity } of entities(page))
@@ -64,13 +67,13 @@ function locate(pages, id)
 {
   const matches = [];
   let result;
-  for (const page of pages)
+  for (const { page, scene } of pages)
   {
     for (const entry of entities(page))
     {
       if (entry.entity.id !== id) continue;
       matches.push(pageRef(page));
-      result ??= { page, ...entry };
+      result ??= { page, scene, ...entry };
       break;
     }
   }
@@ -164,7 +167,7 @@ function subgraph(page, records, rootId, selection, { includeTerminals = false }
   return graph;
 }
 
-function neighbors(page, records, rootId, depth, direction)
+function neighbors(page, scene, records, rootId, { depth, direction, includeVisualCandidates, visualTolerance })
 {
   if (records.get(rootId).section !== "nodes")
   {
@@ -187,6 +190,7 @@ function neighbors(page, records, rootId, depth, direction)
   const visited = new Set([rootId]);
   const seenEdges = new Set();
   const queue = [{ id: rootId, distance: 0 }];
+  walk:
   for (let i = 0; i < queue.length; i++)
   {
     const { id, distance } = queue[i];
@@ -204,10 +208,7 @@ function neighbors(page, records, rootId, depth, direction)
       if (!seenEdges.has(edge.id))
       {
         const connections = neighbor == null ? selection.boundaryEdges : selection.edges;
-        if (!addConnection(selection, connections, edge))
-        {
-          return subgraph(page, records, rootId, selection, { includeTerminals: true });
-        }
+        if (!addConnection(selection, connections, edge)) break walk;
         seenEdges.add(edge.id);
       }
       if (neighbor != null && !visited.has(neighbor) && addEntity(selection, neighbor))
@@ -217,7 +218,12 @@ function neighbors(page, records, rootId, depth, direction)
       }
     }
   }
-  return subgraph(page, records, rootId, selection, { includeTerminals: true });
+  const graph = subgraph(page, records, rootId, selection, { includeTerminals: true });
+  if (includeVisualCandidates)
+  {
+    graph.visualCandidates = findVisualConnections(page, scene, visited, seenEdges, direction, visualTolerance);
+  }
+  return graph;
 }
 
 function contents(page, records, rootId, kind)
@@ -262,9 +268,9 @@ function contents(page, records, rootId, kind)
   return subgraph(page, records, rootId, selection);
 }
 
-export function queryGraph(xml, options)
+export function queryGraph(xml, options, visualTolerance = DEFAULT_JUNCTION_TOLERANCE)
 {
-  const { page, mode, text, id, limit = 20, offset = 0, depth = 1, direction = "both" } = options;
+  const { page, mode, text, id, limit = 20, offset = 0, depth = 1, direction = "both", includeVisualCandidates = false } = options;
   if (page !== undefined && (typeof page !== "string" || !page.trim())) throw new Error("page must be a non-empty string.");
   if (!["search", "get", "neighbors", "contents"].includes(mode))
   {
@@ -285,8 +291,9 @@ export function queryGraph(xml, options)
   {
     if (!Number.isSafeInteger(depth) || depth < 1 || depth > 5) throw new Error("depth must be an integer from 1 to 5.");
     if (!["in", "out", "both"].includes(direction)) throw new Error('direction must be "in", "out" or "both".');
+    if (typeof includeVisualCandidates !== "boolean") throw new Error("includeVisualCandidates must be a boolean.");
   }
-  const { page: matchedPage, kind, entity } = locate(pages, id);
+  const { page: matchedPage, scene, kind, entity } = locate(pages, id);
   if (mode === "get") return { coordinateSpace: "page", page: pageRef(matchedPage), kind, entity };
 
   const records = new Map();
@@ -294,6 +301,9 @@ export function queryGraph(xml, options)
   {
     for (const record of matchedPage[section]) records.set(record.id, { section, entity: record });
   }
-  if (mode === "neighbors") return neighbors(matchedPage, records, id, depth, direction);
+  if (mode === "neighbors")
+  {
+    return neighbors(matchedPage, scene, records, id, { depth, direction, includeVisualCandidates, visualTolerance });
+  }
   return contents(matchedPage, records, id, kind);
 }

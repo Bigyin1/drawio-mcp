@@ -92,7 +92,7 @@ pages. An ID shared by several pages requires an explicit page selector.
 |---|---|---|
 | `search` | `text`, optional `limit` and `offset` | Case-insensitive label and layer name matches with page, ID, kind and a short label. Defaults to 20 results and accepts up to 100. Pass `nextOffset` back as `offset` until it is `null`. |
 | `get` | `id` | The full record for a block, group, port, layer, edge or label. |
-| `neighbors` | `id`, optional `direction` and `depth` | Edges reachable from a block, group or port and the connected entities. Defaults to `both` directions and one hop. Use `in` to follow sources or `out` to follow targets, up to five hops. |
+| `neighbors` | `id`, optional `direction`, `depth` and `includeVisualCandidates` | Edges reachable from a block, group or port and the connected entities. Defaults to `both` directions and one hop. Use `in` to follow sources or `out` to follow targets, up to five hops. |
 | `contents` | `id` | A group or layer, its nested contents, internal `edges` and `boundaryEdges` that cross its scope. |
 
 ```json
@@ -116,6 +116,22 @@ Subgraphs return up to 100 entity records and 200 edges across both edge
 arrays. `truncated` indicates that a limit was reached and IDs can refer
 to records beyond the returned scope. Use `get` to read a referenced
 record. Use `describe_diagram` for shape overlaps.
+
+Set `includeVisualCandidates: true` in `neighbors` when hand-drawn
+connectors may appear attached. The server checks the ends of returned
+edges and scans for other connectors that appear to touch the queried
+subgraph. For example, an arrow can appear among the visual candidates
+when its tip touches the requested block but the model has no target ID.
+
+`visualCandidates.matches` reports the edge ID and end, endpoint
+coordinates, the saved attachment in `attachedTo`, and the candidate ID,
+kind and distance in page units. Candidates use shape bounds, port bounds
+and known wire segments. The tolerance comes from `apparent-junction.tolerance`
+in the workspace YAML and defaults to 2. The response includes up to 100
+candidates, closest first, and a separate `visualCandidates.truncated` flag.
+The graph traversal uses saved connectivity. `unresolvedEndpoints` counts
+the visible ends of returned edges with unavailable geometry. Inspect the
+saved image for such ends and to check candidate connections.
 
 ## `check_diagram` (standalone executable)
 

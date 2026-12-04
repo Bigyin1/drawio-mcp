@@ -274,12 +274,85 @@ test("queries reject invalid modes, arguments, or entity kinds", function()
     [{ mode: "get" }, /exact entity ID/],
     [{ mode: "neighbors", id: "a", depth: 6 }, /depth/],
     [{ mode: "neighbors", id: "a", direction: "input" }, /direction/],
+    [{ mode: "neighbors", id: "a", includeVisualCandidates: "yes" }, /includeVisualCandidates/],
     [{ mode: "neighbors", id: "wire" }, /block, group or port/],
     [{ mode: "contents", id: "a" }, /group or layer/],
   ])
   {
     assert.throws(function() { queryGraph(xml, options); }, error);
   }
+});
+
+test("visual candidates expose loose ends at a block or wire and preserve the saved graph", function()
+{
+  const cells = box("a", "back", 0, 10, 30, 30) + box("b", "back", 60, 10, 40, 30) +
+    '<mxCell id="port" parent="b" vertex="1"><mxGeometry relative="1" x="0" y="0.5" width="4" height="4" as="geometry"/></mxCell>' +
+    box("locked", "back", 59, 10, 30, 30).replace('vertex="1"', 'vertex="1" connectable="0"') +
+    box("hidden", "front", 59, 10, 30, 30).replace('vertex="1"', 'vertex="1" visible="0"') +
+    '<mxCell id="loose" edge="1" parent="back" source="a" style="edgeStyle=orthogonalEdgeStyle;exitX=1;exitY=0.5;exitPerimeter=0;">' +
+    '<mxGeometry relative="1" as="geometry"><mxPoint x="59" y="25" as="targetPoint"/></mxGeometry></mxCell>' +
+    [59, 45].map(function(x)
+    {
+      return '<mxCell id="wire-' + x + '" edge="1" parent="back" style="edgeStyle=none;">' +
+        '<mxGeometry relative="1" as="geometry"><mxPoint x="' + x + '" y="-50" as="sourcePoint"/>' +
+        '<mxPoint x="' + x + '" y="100" as="targetPoint"/></mxGeometry></mxCell>';
+    }).join("");
+  const diagram = '<mxfile><diagram id="p">' + model(cells) + '</diagram></mxfile>';
+  const args = { mode: "neighbors", id: "b", direction: "in" };
+  const plain = queryGraph(diagram, args);
+  assert.equal(plain.visualCandidates, undefined);
+  assert.deepEqual(plain.edges, []);
+  const { visualCandidates, ...graph } = queryGraph(diagram, { ...args, includeVisualCandidates: true });
+  assert.deepEqual(graph, plain);
+  assert.equal(visualCandidates.tolerance, 2);
+  assert.equal(visualCandidates.truncated, false);
+  assert.deepEqual(visualCandidates.matches.map(function(match)
+  {
+    const { candidateId, candidateKind, distance, edgeId, end, attachedTo, point } = match;
+    assert.deepEqual({ edgeId, end, attachedTo, point }, {
+      edgeId: "loose", end: "target", attachedTo: null, point: { x: 59, y: 25 },
+    });
+    return [candidateId, candidateKind, distance];
+  }), [["wire-59", "edge", 0], ["b", "block", 1], ["port", "port", 1]]);
+  assert.deepEqual(queryGraph(diagram, { ...args, direction: "out", includeVisualCandidates: true }).visualCandidates.matches, []);
+  assert.deepEqual(queryGraph(diagram, { ...args, includeVisualCandidates: true }, 0.5).visualCandidates.matches, []);
+
+  const outgoing = queryGraph(diagram, { ...args, id: "a", direction: "out", includeVisualCandidates: true });
+  assert.deepEqual(ids(outgoing.boundaryEdges), ["loose"]);
+  assert.deepEqual(ids(outgoing.nodes), ["a"]);
+  assert.deepEqual(outgoing.visualCandidates.matches, visualCandidates.matches);
+});
+
+test("visual candidates show an alternate port without replacing the saved attachment", function()
+{
+  const diagram = xml.replace("</root>", '<mxCell id="alternate" parent="a" vertex="1">' +
+    '<mxGeometry relative="1" x="1" y="0.5" width="4" height="4" as="geometry"/></mxCell></root>');
+  const result = queryGraph(diagram, { mode: "neighbors", id: "a", direction: "out", includeVisualCandidates: true });
+  const candidate = result.visualCandidates.matches.find(function(match)
+  {
+    return match.edgeId === "wire" && match.candidateId === "alternate";
+  });
+  assert.deepEqual(candidate, { edgeId: "wire", end: "source", point: { x: 90, y: 135 }, attachedTo: "port",
+    candidateId: "alternate", candidateKind: "port", distance: 0 });
+  assert.equal(result.edges.find(function(edge) { return edge.id === "wire"; }).source.portId, "port");
+  assert.ok(result.visualCandidates.unresolvedEndpoints > 0);
+});
+
+test("visual candidate limits keep the closest matches", function()
+{
+  const cells = box("a", "back", 0, 10, 30, 30) +
+    '<mxCell id="loose" edge="1" parent="back" source="a" style="edgeStyle=none;">' +
+    '<mxGeometry relative="1" as="geometry"><mxPoint x="60" y="25" as="targetPoint"/></mxGeometry></mxCell>' +
+    Array.from({ length: 205 }, function(_, i)
+    {
+      return box("b" + i, "back", i === 204 ? 60 : 62, 10, 30, 30);
+    }).join("");
+  const diagram = '<mxfile><diagram id="p">' + model(cells) + '</diagram></mxfile>';
+  const graph = queryGraph(diagram, { mode: "neighbors", id: "a", includeVisualCandidates: true });
+  assert.equal(graph.truncated, false);
+  assert.equal(graph.visualCandidates.truncated, true);
+  assert.equal(graph.visualCandidates.matches.length, 100);
+  assert.equal(graph.visualCandidates.matches[0].candidateId, "b204");
 });
 
 test("subgraphs disclose limits on entities and on combined internal and boundary edges", function()

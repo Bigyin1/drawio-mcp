@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
 
 const filename = ".drawio-drc.yaml";
+export const DEFAULT_JUNCTION_TOLERANCE = 2;
 const thresholds =
 {
   "wire-clearance": { minGap: 8, minRun: 24 },
   "shared-trace": { minRun: 24 },
   "label-clearance": { minGap: 3 },
   "ambiguous-label": { radius: 14, maxDifference: 3 },
-  "apparent-junction": { tolerance: 2 },
+  "apparent-junction": { tolerance: DEFAULT_JUNCTION_TOLERANCE },
   "wire-through-shape": {},
   "hidden-arrow": {},
   "text-overflow": {},

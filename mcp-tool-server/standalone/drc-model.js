@@ -208,6 +208,19 @@ export function usesEditorRouting(style)
     style.noEdgeStyle !== "1" && style.libavoidRouting !== "1");
 }
 
+export function pointDistance(p, seg)
+{
+  const { a, b, length } = seg;
+  const t = Math.min(1, Math.max(0, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (length * length)));
+  return Math.hypot(p.x - a.x - t * (b.x - a.x), p.y - a.y - t * (b.y - a.y));
+}
+
+export function samePin(a, b)
+{
+  return a.cell != null && a.cell === b.cell && a.port === b.port && a.X === b.X && a.Y === b.Y &&
+    a.Dx === b.Dx && a.Dy === b.Dy && a.Perimeter === b.Perimeter;
+}
+
 export function readScene(xml, { allCells = false } = {})
 {
   const { cells, settings } = readCells(xml);

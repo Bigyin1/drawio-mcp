@@ -109,7 +109,10 @@ export function describe(path, page)
 export function query(path, options)
 {
   assertPath(path);
-  return queryGraph(read(path), options);
+  const xml = read(path);
+  const tolerance = options.mode === "neighbors" && options.includeVisualCandidates === true
+    ? workspaceConfig().rules["apparent-junction"].tolerance : undefined;
+  return queryGraph(xml, options, tolerance);
 }
 
 function pageReport(checked, offset)
