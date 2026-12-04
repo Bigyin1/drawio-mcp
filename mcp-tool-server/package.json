@@ -47,9 +47,7 @@
     "@modelcontextprotocol/sdk": "^1.27.1",
     "cross-spawn": "^7.1.2",
     "hono": "^4.13.23",
-    "pako": "^2.1.0"
-  },
-  "devDependencies": {
+    "pako": "^2.1.0",
     "saxes": "6.0.0"
   },
   "files": [

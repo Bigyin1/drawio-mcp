@@ -5,6 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import pako from "pako";
 import { routeXml } from "./libavoid-pass.js";
+import { getDiagramImage } from "./diagram-image.js";
 import { layoutXml } from "./elk-pass.js";
 import { assertPagePath, listPageMeta, readPageXml, writePageXml } from "./pages.js";
 import { SHAPE_INDEX } from "./cdn-cache.js";
@@ -668,6 +669,20 @@ const tools =
     },
   },
   {
+    name: "get_diagram_image",
+    description:
+      "Return a saved local PNG or SVG directly as MCP image content for visual inspection of labels, spacing and connectors. " +
+      "Accepts ordinary exports and editable .drawio.png or .drawio.svg files up to 8 MiB. " +
+      "Use a saved PNG for clients that require raster image input. The image shows the saved export.",
+    annotations: { readOnlyHint: true },
+    inputSchema:
+    {
+      type: "object",
+      properties: { path: { type: "string", description: "Absolute or project-relative path to the saved PNG or SVG." } },
+      required: ["path"],
+    },
+  },
+  {
     name: "list_pages",
     description:
       "Lists the pages (diagrams) in a local .drawio file without loading full page content. " +
@@ -950,6 +965,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) =>
       return {
         content: [{ type: "text", text: JSON.stringify(results, null, 2) }],
       };
+    }
+
+    if (name === "get_diagram_image")
+    {
+      return { content: [getDiagramImage(args?.path)] };
     }
 
     if (name === "check_diagram" && files)

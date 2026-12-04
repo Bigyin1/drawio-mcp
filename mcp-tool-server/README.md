@@ -254,6 +254,13 @@ Every `open_drawio_*` call opens the diagram in your default browser and returns
 
 ## Tools
 
+### `get_diagram_image`
+
+Return a saved PNG or SVG directly to a multimodal MCP client. For example,
+`{"path":"docs/diagram.drawio.png"}` reads the saved image from the project.
+The Node.js server and the standalone executable both support ordinary and
+editable exports up to 8 MiB. Use a PNG for clients that require raster input.
+
 ### `open_drawio_xml`
 
 Opens the draw.io editor with XML content.

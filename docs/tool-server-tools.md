@@ -19,6 +19,20 @@ fails if the destination already exists. Open the file in VS Code Draw.io
 and use **Draw.io: Convert To…** for editable SVG or PNG. This converts the
 source file in place, so use a copy to keep the XML file for further MCP edits.
 
+## `get_diagram_image`
+
+Pass the path to a saved PNG or SVG to inspect the diagram visually.
+Ordinary exports and editable `.drawio.png` and `.drawio.svg` files work.
+For example, `get_diagram_image({"path":"docs/pipeline.drawio.png"})` returns
+one MCP image block with the original bytes and MIME type `image/png`.
+SVG uses `image/svg+xml`. Choose a saved PNG for clients that require raster
+input. The displayed page is the one in the saved image.
+
+Paths can be absolute or relative to the server's working directory
+(`--workspace` in the standalone executable). The input limit is 8 MiB
+before base64 encoding. For a `.drawio` source, save an image with
+**Draw.io: Export To…** in VS Code and pass the exported file.
+
 ## `check_diagram` (standalone executable)
 
 Run `check_diagram({path, page?})` on a saved `.drawio`, `.xml`, editable

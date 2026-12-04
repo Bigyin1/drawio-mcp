@@ -79,7 +79,7 @@ const multi = `<mxfile><diagram id="first" name="First">${technical}</diagram>` 
 function pngWithMetadata(type, data)
 {
   const png = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6z1sAAAAASUVORK5CYII=", "base64");
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQ8Kn4DwADOAHc6MgbcAAAAABJRU5ErkJggg==", "base64");
   const ihdrEnd = 8 + png.readUInt32BE(8) + 12;
   const chunk = Buffer.alloc(data.length + 12);
   chunk.writeUInt32BE(data.length);
@@ -119,6 +119,9 @@ try
   {
     const absolute = join(workspace, imagePath);
     writeFileSync(absolute, image);
+    const preview = await client.callTool({ name: "get_diagram_image", arguments: { path: imagePath } });
+    const mimeType = imagePath.endsWith(".svg") ? "image/svg+xml" : "image/png";
+    assert.deepEqual(preview.content, [{ type: "image", mimeType, data: Buffer.from(image).toString("base64") }]);
     const pages = JSON.parse(await call("list_pages", { path: imagePath }));
     assert.deepEqual(pages.map(function(page) { return page.id; }), ["first", "second"]);
     assert.equal(await call("get_page", { path: imagePath, page: "second" }), second);

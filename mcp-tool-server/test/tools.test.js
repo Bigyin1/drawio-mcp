@@ -1,6 +1,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -97,5 +99,41 @@ test("get_drawio_reference rejects an unknown format", async function()
 
     assert.equal(result.isError, true, JSON.stringify(args));
     assert.match(result.content[0].text, /format must be "xml" or "mermaid"/);
+  }
+});
+
+test("saved diagrams reach the client as an image block with the original bytes", async function(t)
+{
+  const dir = mkdtempSync(join(tmpdir(), "drawio-image-"));
+  t.after(function() { rmSync(dir, { recursive: true, force: true }); });
+  const svg = Buffer.from('<?xml version="1.0"?><!-- export --><svg xmlns="http://www.w3.org/2000/svg"><text>Сигнал</text></svg>');
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQ8Kn4DwADOAHc6MgbcAAAAABJRU5ErkJggg==", "base64");
+  for (const [file, bytes, mimeType] of [["full.SVG", svg, "image/svg+xml"], ["pipeline.png", png, "image/png"]])
+  {
+    const path = join(dir, file);
+    writeFileSync(path, bytes);
+    const result = await client.callTool({ name: "get_diagram_image", arguments: { path } });
+    assert.ok(!result.isError);
+    assert.deepEqual(result.content, [{ type: "image", mimeType, data: bytes.toString("base64") }]);
+  }
+
+  const brokenPng = Buffer.from(png);
+  brokenPng[48] ^= 1;
+  for (const [file, bytes, message] of [
+    ["source.drawio", "<mxGraphModel/>", /saved PNG or SVG/],
+    ["renamed.svg", "<mxfile/>", /Expected an SVG/],
+    ["bad.svg", "<svg", /root element/i],
+    ["bad.png", svg, /PNG header/],
+    ["corrupt.png", brokenPng, /checksum/],
+    ["cut.png", png.subarray(0, -4), /truncated/],
+    ["large.png", png, /8 MiB/],
+  ])
+  {
+    const path = join(dir, file);
+    writeFileSync(path, bytes);
+    if (file === "large.png") truncateSync(path, 8 * 1024 * 1024 + 1);
+    const result = await client.callTool({ name: "get_diagram_image", arguments: { path } });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, message);
   }
 });
